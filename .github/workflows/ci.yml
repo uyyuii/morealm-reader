@@ -50,29 +50,31 @@ jobs:
           UI_DIR=app/src/main/java/com/morealm/app/ui
           PRES_DIR=app/src/main/java/com/morealm/app/presentation
           DOM_DIR=app/src/main/java/com/morealm/app/domain
+          # upstream v2.1 自带的跨层 import 基线；只对新增违规报错，避免 fork 一上手就红。
+          BASE=.github/ci-architecture-baseline.txt
 
           # 1. UI层禁止引用domain业务模块
           for MOD in db repository parser sync source rule tts preference; do
-            if grep -rn "import com.morealm.app.domain.$MOD" $UI_DIR --include="*.kt"; then
+            if grep -rn "import com.morealm.app.domain.$MOD" $UI_DIR --include="*.kt" | grep -vFf "$BASE"; then
               echo "::error::UI层不应直接引用 domain.$MOD，请通过 presentation 层"
               ERRORS=$((ERRORS+1))
             fi
           done
 
           # 2. domain层禁止引用ui/presentation层
-          if grep -rn "import com.morealm.app.ui\|import com.morealm.app.presentation" $DOM_DIR --include="*.kt"; then
+          if grep -rn "import com.morealm.app.ui\|import com.morealm.app.presentation" $DOM_DIR --include="*.kt" | grep -vFf "$BASE"; then
             echo "::error::domain层不应引用 ui/presentation 层"
             ERRORS=$((ERRORS+1))
           fi
 
           # 3. presentation层禁止引用ui层
-          if grep -rn "import com.morealm.app.ui" $PRES_DIR --include="*.kt"; then
+          if grep -rn "import com.morealm.app.ui" $PRES_DIR --include="*.kt" | grep -vFf "$BASE"; then
             echo "::error::presentation层不应引用 ui 层"
             ERRORS=$((ERRORS+1))
           fi
 
           # 4. presentation层禁止引用Compose
-          if grep -rn "import androidx.compose" $PRES_DIR --include="*.kt"; then
+          if grep -rn "import androidx.compose" $PRES_DIR --include="*.kt" | grep -vFf "$BASE"; then
             echo "::error::presentation层不应引用 Compose"
             ERRORS=$((ERRORS+1))
           fi

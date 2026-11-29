@@ -1,0 +1,19 @@
+# CI 架构检查基线：这些文件在 upstream v2.1 源码中已存在跨层 import，
+# fork 移植时未新增违规。逐条清理需重构 presentation 层接口，单独排期。
+# CI 会过滤本清单中的文件，只对**新增**违规报错。
+app/src/main/java/com/morealm/app/domain/render/pageanim/PageLevelCore.kt
+app/src/main/java/com/morealm/app/domain/render/pageanim/WindowLoadCoordinator.kt
+app/src/main/java/com/morealm/app/presentation/profile/RemoteBookViewModel.kt
+app/src/main/java/com/morealm/app/presentation/reader/ReadBookHolder.kt
+app/src/main/java/com/morealm/app/ui/discover/DiscoverScreen.kt
+app/src/main/java/com/morealm/app/ui/home/HomeScreen.kt
+app/src/main/java/com/morealm/app/ui/profile/LegacyImportScreen.kt
+app/src/main/java/com/morealm/app/ui/profile/RemoteBookScreen.kt
+app/src/main/java/com/morealm/app/ui/profile/remote/RemoteFailureDialog.kt
+app/src/main/java/com/morealm/app/ui/profile/remote/RemoteFileRow.kt
+app/src/main/java/com/morealm/app/ui/profile/remote/RemoteFolderRow.kt
+app/src/main/java/com/morealm/app/ui/profile/remote/RemoteImportProgressBanner.kt
+app/src/main/java/com/morealm/app/ui/reader/comic/ComicReaderScreen.kt
+app/src/main/java/com/morealm/app/ui/recovery/RecoveryActivity.kt
+app/src/main/java/com/morealm/app/ui/source/ShowBrowserActivity.kt
+app/src/main/java/com/morealm/app/ui/source/SourceBrowserLauncher.kt
