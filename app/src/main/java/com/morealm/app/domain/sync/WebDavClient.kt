@@ -75,10 +75,27 @@ class WebDavClient(
 
     suspend fun upload(remotePath: String, data: ByteArray, contentType: String = "application/octet-stream") =
         withContext(Dispatchers.IO) {
+            // v2.2：上传前先把父目录链建好 —— 之前用户填的 WebDAV 目录带多级
+            // （如 `a/b`），或上级目录被删掉时，直接 PUT 会收到 409 Conflict /
+            // 404，上传失败。这里幂等地逐级 MKCOL，已存在的目录会被 405 忽略。
+            val parent = remotePath.substringBeforeLast('/', "")
+            if (parent.isNotBlank()) mkdirs(parent)
             val url = resolveUrl(remotePath)
             val response = client.newCall(Request.Builder().url(url)
                 .put(data.toRequestBody(contentType.toMediaType())).build()).execute()
-            response.use { if (!it.isSuccessful) throw WebDavException(describeError(it, "Upload")) }
+            response.use {
+                if (it.isSuccessful) return@use
+                // 兜底：并发下目录刚被删、或服务器 MKCOL 成功后仍需重试一次。
+                if (it.code == 409 || it.code == 404) {
+                    it.close()
+                    if (parent.isNotBlank()) mkdirs(parent)
+                    val retry = client.newCall(Request.Builder().url(url)
+                        .put(data.toRequestBody(contentType.toMediaType())).build()).execute()
+                    retry.use { r -> if (!r.isSuccessful) throw WebDavException(describeError(r, "Upload")) }
+                } else {
+                    throw WebDavException(describeError(it, "Upload"))
+                }
+            }
         }
 
     suspend fun download(remotePath: String): ByteArray = withContext(Dispatchers.IO) {
@@ -121,6 +138,33 @@ class WebDavClient(
     suspend fun mkdir(remotePath: String) = withContext(Dispatchers.IO) {
         client.newCall(Request.Builder().url(resolveUrl(remotePath))
             .method("MKCOL", null).build()).execute().close()
+    }
+
+    /**
+     * v2.2：递归创建目录链（等价于 `mkdir -p`）。
+     *
+     * WebDAV 的 MKCOL 要求父目录必须先存在，对 `a/b/c` 直接 MKCOL 会因为
+     * `a` 不存在而返回 409 Conflict。这里从左到右逐级创建，已有的目录由
+     * [makeAsDir] 视为成功（405 / 207 / 2xx），因此整方法是幂等的，可被
+     * 每次上传安全调用。
+     *
+     * @return 全部层级是否就绪；任一级创建失败返回 false（调用方通常仍会
+     *         继续尝试上传，由上传结果给出最终错误）。
+     */
+    suspend fun mkdirs(remotePath: String): Boolean = withContext(Dispatchers.IO) {
+        val normalized = remotePath.trim('/')
+        if (normalized.isEmpty()) return@withContext true
+        var current = ""
+        var ok = true
+        for (segment in normalized.split('/').filter { it.isNotBlank() }) {
+            current = if (current.isEmpty()) segment else "$current/$segment"
+            val created = makeAsDir(current)
+            if (!created) {
+                AppLog.warn("WebDAV", "mkdirs: 无法创建目录 $current")
+                ok = false
+            }
+        }
+        ok
     }
 
     suspend fun delete(remotePath: String) = withContext(Dispatchers.IO) {
@@ -267,6 +311,8 @@ class WebDavClient(
             }
             403 -> "$action: 服务器拒绝访问 (403) — 检查账号权限或目录写入权限"
             404 -> "$action: 资源不存在 (404)"
+            // v2.2：父目录不存在时 MKCOL 会返回 409，给出可操作的提示。
+            409 -> "$action: 目录冲突 (409) — 上级目录不存在或已被占用，请检查 WebDAV 目录设置"
             else -> "$action failed: ${resp.code} ${resp.message}".trim()
         }
     }

@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -113,6 +114,8 @@ fun ShelfScreen(
     }
     val sortMode by viewModel.sortMode.collectAsStateWithLifecycle()
     val groupNames by viewModel.groupNames.collectAsStateWithLifecycle()
+    // v2.2：文件夹层级 —— id→parentId 映射 + 进入路径栈（栈顶即当前文件夹的父）。
+    val groupParents by viewModel.groupParents.collectAsStateWithLifecycle()
     val moColors = LocalMoRealmColors.current
     var showImportMenu by remember { mutableStateOf(false) }
     // 视图模式从 ViewModel 取持久化值（DataStore 读到的最近一次用户选择）。
@@ -124,7 +127,37 @@ fun ShelfScreen(
     val shelfGridState = rememberLazyGridState()
     // Folder navigation state: null = root (show all groups + ungrouped)
     var currentFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    // v2.2：进入文件夹的路径栈，用于逐层返回 + 面包屑。列表首元素是最上层父文件夹，
+    // 最后一个是当前文件夹的父 id；currentFolderId 始终指向"当前所在文件夹"。
+    var folderStack by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var shelfFilter by rememberSaveable { mutableStateOf("all") }
+
+    // v2.2：书架分页 —— 书多时可开启，每页固定数量并显示页码，支持直接跳页。
+    // 默认关闭（沿用旧的「全部平铺」行为），在筛选栏用页码按钮打开。
+    var pageEnabled by rememberSaveable { mutableStateOf(false) }
+    var pageSize by rememberSaveable { mutableIntStateOf(60) }
+    var currentPage by rememberSaveable { mutableIntStateOf(0) }
+    var showPageJumpDialog by remember { mutableStateOf(false) }
+
+    // 进入 / 返回文件夹时同步维护路径栈。进入子文件夹把当前压栈；返回弹出上一层。
+    val enterFolder: (String) -> Unit = { id ->
+        val parent = groupParents[id]
+        if (parent == null) {
+            // 根级文件夹：路径栈清空
+            folderStack = emptyList()
+        } else if (currentFolderId != null && currentFolderId !in folderStack) {
+            folderStack = folderStack + currentFolderId!!
+        }
+        currentFolderId = id
+    }
+    val popFolder: () -> Unit = {
+        if (folderStack.isEmpty()) {
+            currentFolderId = null
+        } else {
+            currentFolderId = folderStack.last()
+            folderStack = folderStack.dropLast(1)
+        }
+    }
 
     // Inline search
     var showDeleteFolderConfirm by remember { mutableStateOf<String?>(null) }
@@ -160,6 +193,8 @@ fun ShelfScreen(
     // 重置，让用户立刻看到目标分组的内容而不是上次的批量选中残留。
     LaunchedEffect(viewModel) {
         viewModel.navigateToFolder.collect { targetFolderId ->
+            // v2.2：外部跳转同样铺好祖先路径栈，逐层返回可用。
+            folderStack = buildFolderAncestors(targetFolderId, groupParents)
             currentFolderId = targetFolderId
             batchMode = false
             selectedIds = emptySet()
@@ -263,25 +298,47 @@ fun ShelfScreen(
             scopedBooks.filter { it.shelfReadingState().matchesShelfFilter(shelfFilter) }
         }
     }
+    // v2.2：当前页切片。分页只作用于书籍列表（文件夹卡始终显示在最前，不参与分页）。
+    val totalPages = if (pageEnabled && displayBooks.isNotEmpty()) {
+        (displayBooks.size + pageSize - 1) / pageSize
+    } else 1
+    val safePage = currentPage.coerceIn(0, totalPages - 1)
+    val pagedBooks = if (pageEnabled) {
+        val from = (safePage * pageSize).coerceAtMost(displayBooks.size)
+        val to = (from + pageSize).coerceAtMost(displayBooks.size)
+        displayBooks.subList(from, to)
+    } else displayBooks
+
+    // 切换分组 / 文件夹 / 每页数量后回到第 1 页，避免停留在越界页显示空白。
+    LaunchedEffect(shelfFilter, currentFolderId, pageSize, pageEnabled) {
+        if (currentPage != 0) currentPage = 0
+    }
+
     val booksByFolderId = remember(allBooks) {
         allBooks.filter { it.folderId != null }.groupBy { it.folderId!! }
     }
-    val folderIds = remember(groupNames, booksByFolderId, shelfFilter) {
+    val folderIds = remember(groupNames, groupParents, booksByFolderId, shelfFilter, currentFolderId) {
         if (activeShelfGroupId != null) {
             emptyList()
         } else {
+            // v2.2：只显示当前文件夹下的直接子文件夹（逐层浏览），而不是把所有
+            // 文件夹全堆在根目录。根级 = parentId 为 null；文件夹内 = parentId 等于当前 id。
+            // 老数据 parentId 全为 null，此时仍按旧逻辑平铺（保持兼容）。
             groupNames.keys.filter { folderId ->
-                booksByFolderId[folderId]
-                    .orEmpty()
-                    .aggregateShelfReadingState()
-                    .matchesShelfFilter(shelfFilter)
+                val parentMatches = groupParents[folderId] == currentFolderId
+                val isLegacyFlat = groupParents[folderId] == null && currentFolderId == null
+                (parentMatches || isLegacyFlat) &&
+                    booksByFolderId[folderId]
+                        .orEmpty()
+                        .aggregateShelfReadingState()
+                        .matchesShelfFilter(shelfFilter)
             }
         }
     }
 
     // 导入目标可能先于 Room Flow 到达：先切到目标所属作用域并清掉会遮挡目标的 UI
     // 状态；索引解析返回 null 时保留请求，等下一次 books/groups 投影更新再重试。
-    LaunchedEffect(importFocusTarget, allBooks, folderIds, displayBooks, currentFolderId, shelfFilter, isListView) {
+    LaunchedEffect(importFocusTarget, allBooks, folderIds, displayBooks, currentFolderId, shelfFilter, isListView, safePage) {
         val target = importFocusTarget ?: return@LaunchedEffect
         val targetFolderId = when (target) {
             is ShelfImportFocusTarget.BookTarget -> {
@@ -292,6 +349,8 @@ fun ShelfScreen(
         }
         if (shelfFilter != "all" || currentFolderId != targetFolderId) {
             shelfFilter = "all"
+            // v2.2：跳到目标文件夹时反推并铺好祖先路径栈，保证面包屑 / 逐层返回正确。
+            folderStack = buildFolderAncestors(targetFolderId, groupParents)
             currentFolderId = targetFolderId
             batchMode = false
             selectedIds = emptySet()
@@ -309,19 +368,36 @@ fun ShelfScreen(
             currentFolderId = currentFolderId,
         ) ?: return@LaunchedEffect
 
+        // v2.2：分页模式下，目标书可能不在当前页 —— 先算出它所在的页并跳过去，
+        // 下一轮（currentPage 更新、pagedBooks 重算后）再执行页内滚动。
+        if (pageEnabled && target is ShelfImportFocusTarget.BookTarget) {
+            val folderCardOffset = if (currentFolderId == null) folderIds.size else 0
+            val bookOrdinal = (index - folderCardOffset).coerceAtLeast(0)
+            val targetPage = (bookOrdinal / pageSize).coerceIn(0, totalPages - 1)
+            if (targetPage != safePage) {
+                currentPage = targetPage
+                return@LaunchedEffect
+            }
+        }
+
         // 等本轮重组把 Lazy 容器挂载并提交 item provider，再启动可见的平滑滚动。
         withFrameNanos { }
-        if (isListView) shelfListState.animateScrollToItem(index)
-        else shelfGridState.animateScrollToItem(index)
+        val scrollIndex = if (pageEnabled && target is ShelfImportFocusTarget.BookTarget) {
+            val folderCardOffset = if (currentFolderId == null) folderIds.size else 0
+            val bookOrdinal = (index - folderCardOffset).coerceAtLeast(0)
+            folderCardOffset + (bookOrdinal - safePage * pageSize).coerceAtLeast(0)
+        } else index
+        if (isListView) shelfListState.animateScrollToItem(scrollIndex)
+        else shelfGridState.animateScrollToItem(scrollIndex)
         viewModel.consumeImportFocusTarget(target)
     }
 
-    // Back handler: return to root when inside a folder
+    // Back handler: v2.2 逐层返回上一级文件夹（而非直接跳回根）。
     BackHandler(enabled = currentFolderId != null || batchMode || folderBatchMode) {
         when {
             folderBatchMode -> { folderBatchMode = false; selectedFolderIds = emptySet() }
             batchMode -> { batchMode = false; selectedIds = emptySet() }
-            else -> currentFolderId = null
+            else -> popFolder()
         }
     }
 
@@ -661,20 +737,36 @@ fun ShelfScreen(
             )
         }
 
-        // Breadcrumb (like HTML: 全部 / 科幻小说)
+        // Breadcrumb (like HTML: 全部 / 科幻 / 东方玄幻)
+        // v2.2：按路径栈逐级渲染，点任意一级回到那一层；长按返回上一级。
         if (currentFolderId != null) {
+            val crumbIds = folderStack + listOfNotNull(currentFolderId)
             Row(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("全部", style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { currentFolderId = null })
-                Text(" / ", style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
-                Text(groupNames[currentFolderId] ?: "文件夹",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold)
+                crumbIds.forEachIndexed { idx, fid ->
+                    if (idx > 0) {
+                        Text(" / ", style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
+                    }
+                    val isLast = idx == crumbIds.lastIndex
+                    Text(
+                        groupNames[fid] ?: "文件夹",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (isLast) MaterialTheme.colorScheme.onBackground
+                                else MaterialTheme.colorScheme.primary,
+                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.clickable {
+                            if (!isLast) {
+                                currentFolderId = fid
+                                folderStack = folderStack.take(idx)
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -809,6 +901,33 @@ fun ShelfScreen(
                             }
                         }
                     }
+                    // v2.2：分页开关 —— 点击切换「全部平铺 / 分页浏览」，长按切换每页数量。
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (pageEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.035f)
+                                )
+                                .combinedClickable(
+                                    onClick = { pageEnabled = !pageEnabled; currentPage = 0 },
+                                    onLongClick = {
+                                        pageSize = when (pageSize) { 30 -> 60; 60 -> 100; else -> 30 }
+                                        currentPage = 0
+                                    },
+                                )
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (pageEnabled) "${pageSize}/页" else "分页",
+                                fontSize = 11.sp,
+                                color = if (pageEnabled) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                            )
+                        }
+                    }
                     Box {
                         Row(
                             modifier = Modifier
@@ -917,7 +1036,7 @@ fun ShelfScreen(
             if (folderBatchMode) {
                 selectedFolderIds = if (folderId in selectedFolderIds) selectedFolderIds - folderId else selectedFolderIds + folderId
             } else {
-                currentFolderId = folderId
+                enterFolder(folderId)
             }
         }
         val folderLongClick: (String) -> Unit = { folderId ->
@@ -962,7 +1081,7 @@ fun ShelfScreen(
                         )
                     }
                 }
-                lazyItems(displayBooks, key = { it.id }, contentType = { "book" }) { book ->
+                lazyItems(pagedBooks, key = { it.id }, contentType = { "book" }) { book ->
                     BookListItem(
                         book = book,
                         onClick = { bookClick(book.id) },
@@ -996,8 +1115,8 @@ fun ShelfScreen(
                         )
                     }
                 }
-                items(displayBooks.size, key = { displayBooks[it].id }, contentType = { "book" }) { idx ->
-                    val book = displayBooks[idx]
+                items(pagedBooks.size, key = { pagedBooks[it].id }, contentType = { "book" }) { idx ->
+                    val book = pagedBooks[idx]
                     BookGridItem(
                         book = book,
                         onClick = { bookClick(book.id) },
@@ -1007,6 +1126,49 @@ fun ShelfScreen(
                 }
             }
         }
+
+        // v2.2：分页控制条（悬浮在底部导航上方）。书多开启分页后显示，可翻上/下页、
+        // 点击页码直接跳到任意页。
+        if (booksLoaded && pageEnabled && totalPages > 1) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 76.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(50))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { currentPage = (safePage - 1).coerceAtLeast(0) }, enabled = safePage > 0) {
+                        Icon(Icons.Default.KeyboardArrowLeft, "上一页", tint = if (safePage > 0)
+                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+                    }
+                    Text(
+                        text = "第 ${safePage + 1} / $totalPages 页",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .clickable { showPageJumpDialog = true }
+                            .padding(horizontal = 8.dp),
+                    )
+                    IconButton(onClick = { currentPage = (safePage + 1).coerceAtMost(totalPages - 1) }, enabled = safePage < totalPages - 1) {
+                        Icon(Icons.Default.KeyboardArrowRight, "下一页", tint = if (safePage < totalPages - 1)
+                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+                    }
+                }
+            }
+        }
+    }
+
+    // v2.2：跳页对话框 —— 输入 / 选择目标页码直接跳转。
+    if (showPageJumpDialog) {
+        ShelfPageJumpDialog(
+            totalPages = totalPages,
+            currentPage = safePage,
+            onJump = { currentPage = it.coerceIn(0, totalPages - 1) },
+            onDismiss = { showPageJumpDialog = false },
+        )
     }
 
     // Inline search dialog
@@ -1057,7 +1219,10 @@ fun ShelfScreen(
             },
             onDelete = {
                 viewModel.deleteFolder(folderId)
-                if (currentFolderId == folderId) currentFolderId = null
+                if (currentFolderId == folderId) {
+                    currentFolderId = null
+                    folderStack = emptyList()
+                }
                 showDeleteFolderConfirm = null
             },
             onEnterBatchMode = {
@@ -2137,4 +2302,65 @@ private fun SegmentedViewButton(
             modifier = Modifier.size(15.dp),
         )
     }
+}
+
+/**
+ * v2.2：书架跳页对话框。输入 1..[totalPages] 的页码直接跳转，带 +/- 微调。
+ */
+@Composable
+private fun ShelfPageJumpDialog(
+    totalPages: Int,
+    currentPage: Int,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf((currentPage + 1).toString()) }
+    val target = input.toIntOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("跳到指定页") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "共 $totalPages 页，输入 1 ~ $totalPages",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        input = ((target ?: 1) - 1).coerceAtLeast(1).toString()
+                    }) { Text("−", style = MaterialTheme.typography.titleLarge) }
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it.filter { c -> c.isDigit() }.take(5) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            cursorColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    )
+                    IconButton(onClick = {
+                        input = ((target ?: 0) + 1).coerceAtMost(totalPages).toString()
+                    }) { Text("+", style = MaterialTheme.typography.titleLarge) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val page = input.toIntOrNull()
+                    if (page != null && page in 1..totalPages) onJump(page - 1)
+                    onDismiss()
+                },
+                enabled = target != null && target in 1..totalPages,
+            ) { Text("跳转") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

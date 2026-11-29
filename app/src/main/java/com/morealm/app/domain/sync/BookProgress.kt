@@ -38,6 +38,13 @@ data class BookProgress(
     /** @see BookProgress KDoc — 字段保留仅为 JSON 兼容，本地不再使用。 */
     val scrollProgress: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * v2.2：跨设备稳定身份。bookId 是本机 Room 生成的 PK，不同设备导入同一本书
+     * id 不同，导致本地书进度无法跨设备匹配。syncKey 用「网书 = bookUrl；本地书 =
+     * 文件名 + 大小」生成，同一本书在不同设备上一致。仅传身份，不上传正文。
+     * 老 JSON 无此字段 → 默认空串，回退到 bookId 匹配，兼容旧数据。
+     */
+    val syncKey: String = "",
 ) {
     companion object {
         fun from(book: Book, progress: ReadProgress): BookProgress = BookProgress(
@@ -50,6 +57,28 @@ data class BookProgress(
             // 本地实体已不存 scrollProgress；写云端时占位 0，老客户端读到也不会崩。
             scrollProgress = 0,
             updatedAt = System.currentTimeMillis(),
+            syncKey = stableSyncKey(book),
         )
+
+        /**
+         * 生成跨设备稳定的匹配键。网书用 bookUrl；本地书用「文件名|字节数」，
+         * 文件内容不变则 key 不变。不读取正文内容。
+         */
+        fun stableSyncKey(book: Book): String {
+            return when {
+                book.bookUrl.isNotBlank() && book.sourceUrl != null -> {
+                    "web:${book.bookUrl.trim()}"
+                }
+                !book.localPath.isNullOrBlank() -> {
+                    val path = book.localPath.trim()
+                    val fileName = path.substringAfterLast('/').substringAfterLast('\\')
+                    val size = runCatching {
+                        java.io.File(path).takeIf { it.exists() }?.length() ?: -1L
+                    }.getOrDefault(-1L)
+                    "local:$fileName|$size"
+                }
+                else -> "id:${book.id}"
+            }
+        }
     }
 }

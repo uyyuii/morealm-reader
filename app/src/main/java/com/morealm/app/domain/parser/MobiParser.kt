@@ -247,8 +247,10 @@ object MobiParser {
 
         result = result
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("<p[^>]*>", RegexOption.IGNORE_CASE), "\n")
-            .replace("</p>", "")
+            // v2.2：块级标签的起止都转换成段落分隔 —— 之前只认 <p>/<br>，KF8 里
+            // 大量用 <div>/<h1~3>/<li>/<blockquote> 分段的书，这些标签在下面第 256 行
+            // 被连标签一起抹掉而不换行，导致段落全部黏连、章节标题与正文挤在一起。
+            .replace(Regex("</?(p|div|h[1-6]|li|blockquote|tr|ul|ol)\\b[^>]*>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("""<\?[\s\S]*?\?>"""), "")
             .replace(Regex("""<!DOCTYPE\b[\s\S]*?>""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""<!--[\s\S]*?-->"""), "")

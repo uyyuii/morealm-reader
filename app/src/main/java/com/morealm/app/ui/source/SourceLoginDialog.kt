@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.morealm.app.domain.entity.BookSource
 import com.morealm.app.presentation.source.RowUi
 
@@ -228,6 +229,20 @@ fun SourceLoginDialog(
                             }
                         }
 
+                        RowUi.Type.IMAGE -> {
+                            // v2.2：验证码图片。值由 JS upUiData({name: "data:image/...;base64,..."})
+                            // 推送到 fieldValues；点击可触发 row.action（刷新验证码）。
+                            CaptchaImageRow(
+                                row = row,
+                                value = fieldValues[row.name].orEmpty(),
+                                onClick = {
+                                    row.action?.takeIf { it.isNotBlank() }?.let {
+                                        onActionJs(it, fieldValues.toMap())
+                                    }
+                                },
+                            )
+                        }
+
                         else -> {
                             // 未知类型：当作只读文本展示，避免漏渲染
                             Text(
@@ -382,6 +397,57 @@ private fun ToggleRow(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
+        }
+    }
+}
+
+/**
+ * 验证码图片行（v2.2）。
+ *
+ * [value] 由 JS 反向通道推送，可能是：
+ *   - `data:image/...;base64,xxx` —— Coil 直接可解码
+ *   - `http(s)://...` / 其他 URL —— Coil 网络加载
+ *
+ * 点击图片触发 [onClick]（书源常用来刷新验证码）。无值时给出「请查看图片并输入验证码」
+ * 的提示占位，避免空白行让用户以为没渲染出来。
+ */
+@Composable
+private fun CaptchaImageRow(
+    row: RowUi,
+    value: String,
+    onClick: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            row.displayLabel().takeIf { it.isNotBlank() } ?: "验证码",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick),
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (value.isNotBlank()) {
+                    AsyncImage(
+                        model = value,
+                        contentDescription = "验证码图片，点击刷新",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        "请查看图片并输入验证码",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

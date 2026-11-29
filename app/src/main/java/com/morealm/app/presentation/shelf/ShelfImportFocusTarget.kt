@@ -12,6 +12,27 @@ sealed interface ShelfImportFocusTarget {
  * 根据当前已经投影到 UI 的顺序计算滚动位置。返回 null 表示 Room/Compose 状态尚未
  * 收敛，调用方应保留请求并在下一次数据更新后重试。
  */
+/**
+ * v2.2：根据文件夹 id → 父 id 映射，反推出从根到 [folderId]（不含自身）的祖先链。
+ * 供导入定位 / 外部跳转文件夹时铺好路径栈，保证逐层返回和面包屑一致。
+ * 遇到环形 parent 引用时提前终止，避免死循环。
+ */
+internal fun buildFolderAncestors(
+    folderId: String?,
+    parents: Map<String, String?>,
+): List<String> {
+    if (folderId == null) return emptyList()
+    val chain = ArrayDeque<String>()
+    val seen = HashSet<String>()
+    var cursor = parents[folderId]
+    while (cursor != null && cursor !in seen) {
+        seen.add(cursor)
+        chain.addFirst(cursor)
+        cursor = parents[cursor]
+    }
+    return chain.toList()
+}
+
 internal fun resolveShelfImportFocusIndex(
     target: ShelfImportFocusTarget,
     allBooks: List<Book>,

@@ -44,6 +44,7 @@ import com.morealm.app.domain.render.ChapterProvider
 import com.morealm.app.domain.render.ReadingDirection
 import com.morealm.app.domain.render.TextChapter
 import com.morealm.app.domain.render.TextMeasure
+import com.morealm.app.ui.reader.ReaderTapZones
 import com.morealm.app.ui.reader.page.animation.CoverPager
 import com.morealm.app.ui.reader.page.animation.PageAnimType
 import com.morealm.app.ui.reader.page.animation.SlidePager
@@ -163,6 +164,25 @@ fun VerticalReaderView(
      * 修复 2026-05-21：之前竖排路径完全没接收此字段 → 用户设的 bgImage 在竖排模式下不生效。
      */
     bgImageUri: String? = null,
+    /**
+     * 竖排点击九宫格生效网格（v2.2：竖排也能自定义点击翻页区域）。
+     * 来自 [ReaderTapZones.effectiveGrid]，9 元素行主序。null 时走竖排历史
+     * 三段式（左 prev / 中 menu / 右 next），保证老行为零变化。
+     *
+     * 九宫格里竖排支持的动作：prev/next（页内翻页）、menu（控件栏）、
+     * prev_chapter/next_chapter（换章）、tts（朗读）、bookmark（书签）、none。
+     * 竖排 Phase 2 的 TTS/书签高亮绘制未接入，tts/bookmark 动作目前兜底为
+     * 呼出控件栏（menu），避免点击无响应。
+     */
+    tapGrid: List<String>? = null,
+    /**
+     * v2.2：竖排版首行缩进串。由 ReaderScreen 决定：
+     * - EPUB「跟随书籍」= 传空串，保留原书 CSS 自带的 text-indent，不再被统一加
+     *   默认的两个全角空格（对应"竖排 EPUB 保留原书样式，不再统一改成默认排版"）；
+     * - TXT / 用户自定义排版 = 传用户的 indentConfig。
+     * null 时沿用 ChapterProvider 默认（两个全角空格），保证老调用方零变化。
+     */
+    paragraphIndent: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -230,7 +250,7 @@ fun VerticalReaderView(
             // 只看 viewWidth / viewHeight / paddings / contentPaint / titlePaint，
             // 其余高级配置（justify / paragraphSpacing 等）在 layoutInternalVertical
             // 里都按简化策略处理，不需要传。
-            val provider = remember(widthPx, heightPx, padLeftPx, padRightPx, padTopPx, padBotPx, contentPaint, titlePaint, textMeasure, lineHeight) {
+            val provider = remember(widthPx, heightPx, padLeftPx, padRightPx, padTopPx, padBotPx, contentPaint, titlePaint, textMeasure, lineHeight, paragraphIndent) {
                 ChapterProvider(
                     viewWidth = widthPx,
                     viewHeight = heightPx,
@@ -242,6 +262,8 @@ fun VerticalReaderView(
                     contentPaint = contentPaint,
                     textMeasure = textMeasure,
                     lineSpacingExtra = lineHeight,
+                    // v2.2：竖排 EPUB 跟随原书样式时不强制段首缩进。
+                    paragraphIndent = paragraphIndent ?: "\u3000\u3000",
                 )
             }
 
@@ -367,10 +389,14 @@ fun VerticalReaderView(
                     )
                 }
 
-                // Tap zones —— 用 pointerInput 识别 tap 在 [0, 1/3) [1/3, 2/3) [2/3, 1] 三段。
-                // 中央 tap → onTapCenter（控件栏切换）；左/右 tap → 翻页。
-                // 注意 vertical_rl 下：右 tap = 视觉上"下一页"过来的方向 = pagerState.currentPage++
-                // = 阅读顺序的 next page；左 tap = 视觉上"已读完"方向 = currentPage-- = 退一页。
+                // Tap zones（v2.2：竖排也能自定义点击翻页区域）
+                // ────────────────────────────────────────────────────────────
+                // tapGrid != null → 用 ReaderTapZones.actionAt 走完整九宫格，与横排
+                // 共用同一份用户配置（prev/next/menu/prev_chapter/next_chapter/tts/
+                // bookmark/none）。竖排的「页内翻页」语义：prev = currentPage-1，
+                // next = currentPage+1；到边界再换章。
+                // tapGrid == null → 竖排历史三段式（左 prev / 中 menu / 右 next），
+                // 保证未传配置的调用方行为零变化。
                 //
                 // tap 翻页用 animateScrollToPage 让 SLIDE/COVER 看到动画；NONE 用
                 // scrollToPage 瞬切。这样 tap 与 swipe 的视觉一致。
@@ -378,36 +404,45 @@ fun VerticalReaderView(
                 val isInstant = pageAnimType == PageAnimType.NONE
                 val tapModifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(pagerState, pageCount, isInstant) {
+                    .pointerInput(pagerState, pageCount, isInstant, tapGrid) {
                         detectTapGestures { offset: Offset ->
-                            val zone = offset.x / size.width
-                            when {
-                                zone < 1f / 3f -> {
-                                    val cur = pagerState.currentPage
-                                    if (cur > 0) {
-                                        coroutineScope.launch {
-                                            runCatching {
-                                                if (isInstant) pagerState.scrollToPage(cur - 1)
-                                                else pagerState.animateScrollToPage(cur - 1)
-                                            }
-                                        }
-                                    } else {
-                                        onPrevChapter()
-                                    }
+                            val action = if (tapGrid != null && tapGrid.size == 9) {
+                                ReaderTapZones.actionAt(
+                                    tapGrid, offset.x, offset.y, size.width.toFloat(), size.height.toFloat(),
+                                )
+                            } else {
+                                // 历史三段式兜底
+                                val zone = offset.x / size.width
+                                when {
+                                    zone < 1f / 3f -> ReaderTapZones.ACTION_PREV
+                                    zone > 2f / 3f -> ReaderTapZones.ACTION_NEXT
+                                    else -> ReaderTapZones.ACTION_MENU
                                 }
-                                zone > 2f / 3f -> {
-                                    val cur = pagerState.currentPage
-                                    if (cur < pageCount - 1) {
-                                        coroutineScope.launch {
-                                            runCatching {
-                                                if (isInstant) pagerState.scrollToPage(cur + 1)
-                                                else pagerState.animateScrollToPage(cur + 1)
-                                            }
+                            }
+                            fun flipPage(delta: Int, atBoundary: () -> Unit) {
+                                val cur = pagerState.currentPage
+                                val target = cur + delta
+                                if (target in 0 until pageCount) {
+                                    coroutineScope.launch {
+                                        runCatching {
+                                            if (isInstant) pagerState.scrollToPage(target)
+                                            else pagerState.animateScrollToPage(target)
                                         }
-                                    } else {
-                                        onNextChapter()
                                     }
+                                } else {
+                                    atBoundary()
                                 }
+                            }
+                            when (action) {
+                                ReaderTapZones.ACTION_PREV -> flipPage(-1, onPrevChapter)
+                                ReaderTapZones.ACTION_NEXT -> flipPage(1, onNextChapter)
+                                ReaderTapZones.ACTION_PREV_CHAPTER -> onPrevChapter()
+                                ReaderTapZones.ACTION_NEXT_CHAPTER -> onNextChapter()
+                                // 竖排 Phase 2 未接 TTS 段高亮 / 书签绘制 → 兜底呼出控件栏
+                                ReaderTapZones.ACTION_TTS,
+                                ReaderTapZones.ACTION_BOOKMARK,
+                                ReaderTapZones.ACTION_MENU -> onTapCenter()
+                                ReaderTapZones.ACTION_NONE -> Unit
                                 else -> onTapCenter()
                             }
                         }

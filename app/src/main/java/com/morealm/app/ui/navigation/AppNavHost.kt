@@ -65,6 +65,7 @@ import com.morealm.app.ui.theme.LocalMoRealmColors
 import com.morealm.app.presentation.theme.ThemeViewModel
 import com.morealm.app.ui.common.GlobalBackgroundScaffold
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -82,10 +83,13 @@ fun MoRealmNavHost(
 
     // FeatureEntry 注册表：feature 自声明路由，壳层遍历挂载（见 FeatureEntry.kt）
     val appContext = LocalContext.current.applicationContext
-    val featureEntries = remember {
+    val navEntryPoint = remember {
         EntryPointAccessors.fromApplication(appContext, FeatureEntriesEntryPoint::class.java)
-            .featureEntries()
     }
+    val featureEntries = remember { navEntryPoint.featureEntries() }
+    // v2.2：进程被系统回收后恢复上次停留的标签页 —— Bundle(rememberSaveable) 覆盖
+    // 常规 Activity 重建；DataStore 兜底 OEM 杀进程 / Bundle 丢失的场景。
+    val appPrefs = remember { navEntryPoint.appPreferences() }
     val featureNav = remember(navController) {
         object : FeatureNav {
             override fun navigate(route: String) { navController.safeNavigate(route) }
@@ -136,14 +140,37 @@ fun MoRealmNavHost(
     var targetTab by remember { mutableStateOf<Int?>(null) }
     var tabWidth by remember { mutableIntStateOf(0) }
     val tabOffset = remember { Animatable(0f) }
-    val cachedTabs = remember { mutableStateListOf(0) }
+    // v2.2：cachedTabs 初值包含 selectedTab，配合下方渲染门槛的兜底，保证 Bundle 恢复的
+    // 非首页 tab 不白屏。用 bitmask(Int) 保存访问过的 tab —— rememberSaveable 对 Int 原生
+    // 支持，避免 Set<Int> 需要自定义 Saver 的坑。第 0 位默认置 1（首页始终缓存）。
+    var cachedTabMask by rememberSaveable { mutableIntStateOf(1) }
+    val cachedTabs = remember(cachedTabMask) {
+        mutableStateListOf<Int>().also { list ->
+            tabs.indices.forEach { if (cachedTabMask and (1 shl it) != 0) list.add(it) }
+        }
+    }
+    var tabUserTouched by rememberSaveable { mutableStateOf(false) }
+    // 冷启动 / 进程回收：从 DataStore 恢复上次 tab（仅当用户本次还没主动切过）。
+    LaunchedEffect(Unit) {
+        val saved = appPrefs.lastSelectedTab.first()
+        if (!tabUserTouched && saved in tabs.indices && saved != selectedTab) {
+            selectedTab = saved
+        }
+    }
     val switchTab: (Int) -> Unit = remember(selectedTab, scope, cachedTabs) {
         { index ->
             if (index == selectedTab) return@remember
-            if (index !in cachedTabs) cachedTabs.add(index)
+            if (index !in cachedTabs) {
+                cachedTabs.add(index)
+                cachedTabMask = cachedTabMask or (1 shl index)
+            }
             selectedTab = index
+            tabUserTouched = true
             targetTab = null
-            scope.launch { tabOffset.snapTo(0f) }
+            scope.launch {
+                appPrefs.setLastSelectedTab(index)
+                tabOffset.snapTo(0f)
+            }
         }
     }
 
@@ -274,6 +301,13 @@ fun MoRealmNavHost(
                                             val settleOffset = if (tabOffset.value < 0f) -width else width
                                             tabOffset.animateTo(settleOffset, tween(140, easing = FastOutSlowInEasing))
                                             selectedTab = destination
+                                            // v2.2：滑动切换也是用户主动切换，持久化并标记。
+                                            tabUserTouched = true
+                                            if (destination !in cachedTabs) {
+                                                cachedTabs.add(destination)
+                                                cachedTabMask = cachedTabMask or (1 shl destination)
+                                            }
+                                            appPrefs.setLastSelectedTab(destination)
                                         }
                                         tabOffset.snapTo(0f)
                                         targetTab = null
@@ -291,7 +325,10 @@ fun MoRealmNavHost(
                         },
                 ) {
                     tabs.forEachIndexed { page, tab ->
-                        if (page !in cachedTabs) return@forEachIndexed
+                        // v2.2：进程重建后 selectedTab 从 Bundle 恢复，但 cachedTabs 是 remember
+                        // （重建后只剩初始 [0]）—— 之前这行门槛会让恢复出来的非首页 tab 全部跳过
+                        // 渲染，主区域空白。当前选中的 tab 必须始终渲染。
+                        if (page !in cachedTabs && page != selectedTab) return@forEachIndexed
                         val neighbor = targetTab
                         val visible = page == selectedTab || page == neighbor
                         val width = tabWidth.toFloat().coerceAtLeast(1f)

@@ -38,6 +38,8 @@ data class RowUi(
         const val BUTTON = "button"
         const val TOGGLE = "toggle"
         const val SELECT = "select"
+        /** 验证码图片行（v2.2）：值来自 JS `upUiData({name: "data:image/...;base64,..."})`。 */
+        const val IMAGE = "image"
     }
 
     /** 给 UI 用的显示文本：优先 viewName，否则 hint，否则 name。 */

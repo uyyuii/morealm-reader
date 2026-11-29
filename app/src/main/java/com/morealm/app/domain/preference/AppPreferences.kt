@@ -99,6 +99,8 @@ class AppPreferences @Inject constructor(
         val WEBDAV_USER = stringPreferencesKey("webdav_user")
         val WEBDAV_PASS = stringPreferencesKey("webdav_pass")
         val SHELF_VIEW_MODE = stringPreferencesKey("shelf_view_mode")
+        /** v2.2：上次停留的底部标签页索引（进程被系统回收后恢复用）。 */
+        val LAST_SELECTED_TAB = intPreferencesKey("last_selected_tab")
         /**
          * 最近一次成功导入位置：优先保存普通文档的父 document URI，文件夹导入保存 tree URI。
          * 老版本可能仍存文件 URI，ShelfViewModel 下次成功选择时会自然纠正。
@@ -440,6 +442,10 @@ class AppPreferences @Inject constructor(
 
     val shelfViewMode: Flow<String> = context.dataStore.data
         .map { it[Keys.SHELF_VIEW_MODE] ?: "grid" }
+
+    /** v2.2：上次停留的底部标签页索引，默认 0（首页）。 */
+    val lastSelectedTab: Flow<Int> = context.dataStore.data
+        .map { it[Keys.LAST_SELECTED_TAB] ?: 0 }
 
     val lastImportLocationUri: Flow<String> = context.dataStore.data
         .map { it[Keys.LAST_IMPORT_LOCATION_URI] ?: "" }
@@ -819,6 +825,8 @@ class AppPreferences @Inject constructor(
 
     suspend fun setTtsAutoFollowPage(enabled: Boolean) = update(Keys.TTS_AUTO_FOLLOW_PAGE, enabled)
     suspend fun setShelfViewMode(mode: String) = update(Keys.SHELF_VIEW_MODE, mode)
+    /** v2.2：保存当前底部标签页索引。 */
+    suspend fun setLastSelectedTab(index: Int) = update(Keys.LAST_SELECTED_TAB, index)
     suspend fun setLastImportLocationUri(uri: String) = update(Keys.LAST_IMPORT_LOCATION_URI, uri)
     /** 写入新的书源分组模式；调用方负责传入 [Keys.SOURCE_GROUP_MODE] 注释里列出的字符串。 */
     suspend fun setSourceGroupMode(mode: String) = update(Keys.SOURCE_GROUP_MODE, mode)

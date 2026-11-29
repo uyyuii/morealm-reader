@@ -11,6 +11,7 @@ import com.morealm.app.domain.db.CookieDao
 import com.morealm.app.domain.db.TxtTocRuleDao
 import com.morealm.app.domain.http.CacheManager
 import com.morealm.app.domain.http.CookieStore
+import com.morealm.app.domain.http.okHttpClient
 import com.morealm.app.domain.parser.LocalBookParser
 import com.morealm.app.domain.security.SignatureGuard
 import com.morealm.app.domain.sync.WebDavBackupRunner
@@ -155,6 +156,11 @@ class MoRealmApp : Application(), ImageLoaderFactory {
      */
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            // v2.2：封面走带 cookie / SSL 信任的全局 OkHttp 客户端 —— 之前 Coil 用
+            // 默认栈，书源登录后才能看到的「加密封面」（需要登录 Cookie 或自签证书）
+            // 一律加载失败显示空白。全局 okHttpClient 会按域名自动注入已存 Cookie
+            // 并信任自签证书，正好覆盖这类封面。
+            .okHttpClient(okHttpClient)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)

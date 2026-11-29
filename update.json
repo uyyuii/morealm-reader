@@ -1,10 +1,10 @@
 {
-  "_comment": "MoRealm 更新检查 manifest。App 通过 jsdelivr CDN (https://cdn.jsdelivr.net/gh/keys-cherish/morealm-reader@main/update.json) 拉取本文件做版本检查，免 GitHub API 限流；失败 fallback 到 GitHub Releases API。每次发版需要更新本文件并 commit 到 main。",
-  "latestVersion": "2.1",
-  "tagName": "v2.1",
-  "title": "MoRealm 2.1",
-  "body": "修复 EPUB 跨章翻页、横屏与图片显示，改善书源登录搜索和批量管理，修复 Android 10 文件夹导入与嵌套目录去重。新增手写批注和拖选放大镜，优化阅读设置与净化规则导入，恢复阅读统计卡片的日夜背景及三列布局。",
-  "githubUrl": "https://github.com/keys-cherish/morealm-reader/releases/tag/v2.1",
+  "_comment": "MoRealm 更新检查 manifest（fork: uyyuii/morealm-reader）。每次发版需要更新本文件并 commit 到 main；tag 需与 app/build.gradle.kts 的 versionName 一致。",
+  "latestVersion": "2.2",
+  "tagName": "v2.2",
+  "title": "MoRealm 2.2 (fork)",
+  "body": "书架分组分页与跳页、文件夹逐层浏览；竖排 EPUB 保留原书样式、MOBI 目录与段落修复、TXT 换章加载更快；本地书 WebDAV 进度同步、书源交互登录与验证码、加密封面加载修复；应用回收后恢复上次标签页。",
+  "githubUrl": "https://github.com/uyyuii/morealm-reader/releases/tag/v2.2",
   "isPrerelease": false,
-  "publishedAt": "2026-09-09"
+  "publishedAt": "2026-11-29"
 }

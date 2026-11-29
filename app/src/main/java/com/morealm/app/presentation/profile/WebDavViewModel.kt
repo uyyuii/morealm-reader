@@ -6,6 +6,7 @@ import com.morealm.app.di.ApplicationScope
 import com.morealm.app.domain.preference.AppPreferences
 import com.morealm.app.domain.repository.BackupRepository
 import com.morealm.app.domain.sync.WebDavClient
+import com.morealm.app.domain.sync.WebDavBookProgressSync
 import com.morealm.app.domain.sync.WebDavStatusBus
 import com.morealm.app.core.log.AppLog
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -22,6 +23,8 @@ import javax.inject.Inject
 class WebDavViewModel @Inject constructor(
     private val prefs: AppPreferences,
     private val backupRepo: BackupRepository,
+    /** v2.2：本地书跨设备进度同步（syncKey 匹配 + 手动拉取）。 */
+    private val progressSync: WebDavBookProgressSync,
     /**
      * 进程级 scope —— 用于 [webDavBackup] / [webDavRestore] 等「启动后必须跑完」
      * 的协程。WebDavScreen 在恢复确认对话框点完确认后，用户很可能立即按返回退
@@ -185,6 +188,27 @@ class WebDavViewModel @Inject constructor(
     fun cancelWebDavRestore() {
         _pendingRestorePath.value = null
         _isRestoreConfirmationVisible.value = false
+    }
+
+    /**
+     * v2.2：手动「立即拉取阅读进度」——用跨设备稳定 syncKey 匹配本地书，覆盖远端
+     * 更新的进度。走 appScope，退出页面不被取消；结果通过 WebDavStatusBus 回显。
+     */
+    fun pullProgress() {
+        if (!syncBookProgress.value) {
+            _webDavStatus.value = "请先开启「同步阅读进度」"
+            return
+        }
+        appScope.launch(Dispatchers.IO) {
+            try {
+                progressSync.pullProgress()
+            } catch (e: Exception) {
+                val msg = "拉取阅读进度失败：${e.message}"
+                _webDavStatus.value = msg
+                WebDavStatusBus.emit(WebDavStatusBus.Status(WebDavStatusBus.Source.PROGRESS, msg, success = false))
+                AppLog.error("WebDAV", "Pull progress failed", e)
+            }
+        }
     }
 
     fun webDavBackup() {

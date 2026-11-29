@@ -59,11 +59,22 @@ class SourceLoginScriptApi(
     }
 
     /**
+     * v2.2：`upUiData` 别名。参照实现部分书源脚本写 `java.upUiData({...})` 回填验证码，
+     * 而实际 API 名是 `upLoginData` —— 命名不一致导致验证码图片永远回填不上。
+     * 这里补一个等价别名，两种写法都能工作。
+     */
+    fun upUiData(data: Any?) = upLoginData(data)
+
+    /**
      * 强制 UI 重建。`deltaUp = true` 表示增量重建（仅替换变化的 row），false 表示全量重建。
      * MoRealm 当前 SourceLoginDialog 不区分两者，统一全量；保留参数以兼容参照实现脚本签名。
      */
     @JvmOverloads
     fun reLoginView(deltaUp: Boolean = false) = onReUiView(deltaUp)
+
+    /** v2.2：`reUiView` 别名，兼容参照实现脚本命名。 */
+    @JvmOverloads
+    fun reUiView(deltaUp: Boolean = false) = onReUiView(deltaUp)
 
     /**
      * 复制文本到系统剪贴板。脚本：`loginExt.copyText(token)`，常用于把登录得到的 cookie /
@@ -169,7 +180,8 @@ class SourceLoginScriptApi(
             "(function(){" +
                 "if(typeof loginExt==='undefined'||loginExt==null)return;" +
                 "var _orig=java;" +
-                "var names=['upLoginData','reLoginView','copyText','showBrowser'," +
+                // v2.2：补入 upUiData / reUiView 别名，兼容参照实现脚本命名。
+                "var names=['upLoginData','upUiData','reLoginView','reUiView','copyText','showBrowser'," +
                 "'refreshBookInfo','refreshBookToc','refreshContent','refreshExplore'," +
                 "'clearTtsCache'];" +
                 "var proxy={};" +

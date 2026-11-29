@@ -197,8 +197,24 @@ class SourceLoginViewModel @Inject constructor(
                     bindings["loginExt"] = api
                 }
 
+                // v2.2：登录脚本执行完不代表真的登录成功 —— 之前无条件报「已登录」，
+                // 即使账号密码错 / 验证码错误也显示成功。若书源配了 loginCheckJs，
+                // 用它复核实际登录态；没配则沿用旧的「脚本无异常即成功」语义。
+                val reallyLoggedIn = if (source.loginCheckJs.isNullOrBlank()) {
+                    true
+                } else {
+                    computeLoginStatus(source)
+                }
+                _loginStatusMap.value = _loginStatusMap.value.toMutableMap().also {
+                    it[source.bookSourceUrl] = reallyLoggedIn
+                }
+
                 withContext(Dispatchers.Main) {
-                    _uiState.value = LoginUiState.Success("已登录到《${source.bookSourceName}》")
+                    if (reallyLoggedIn) {
+                        _uiState.value = LoginUiState.Success("已登录到《${source.bookSourceName}》")
+                    } else {
+                        _uiState.value = LoginUiState.Error("登录未生效，请检查账号、密码或验证码后重试")
+                    }
                 }
             } catch (e: Exception) {
                 AppLog.error("SourceLogin", "登录失败", e)

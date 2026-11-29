@@ -31,4 +31,7 @@ interface FeatureEntry {
 @InstallIn(SingletonComponent::class)
 interface FeatureEntriesEntryPoint {
     fun featureEntries(): Set<@JvmSuppressWildcards FeatureEntry>
+
+    /** v2.2：恢复上次停留的底部标签页需要读写偏好。 */
+    fun appPreferences(): com.morealm.app.domain.preference.AppPreferences
 }

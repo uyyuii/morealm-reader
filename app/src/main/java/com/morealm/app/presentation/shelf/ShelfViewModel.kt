@@ -271,6 +271,14 @@ class ShelfViewModel @Inject constructor(
         .map { groups -> groups.associate { it.id to it.name } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
+    /**
+     * v2.2：文件夹 id → 父文件夹 id 映射。用于书架逐层浏览（面包屑、只显示当前
+     * 层的子文件夹、逐级返回）。parentId == null 表示根级文件夹。
+     */
+    val groupParents: StateFlow<Map<String, String?>> = allGroups
+        .map { groups -> groups.associate { it.id to it.parentId } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     // ── 书架 tab 自定义分组（与文件夹体系并存，见 ShelfGroup KDoc）──
 
     /** Eagerly：tab 条参与书架首帧，Lazily 会闪一下「只有全部」。 */

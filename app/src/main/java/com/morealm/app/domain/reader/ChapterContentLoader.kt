@@ -57,6 +57,15 @@ class ChapterContentLoader @Inject constructor(
     private val prefs: AppPreferences,
 ) {
     /**
+     * v2.2：TTS 连续换章的轻缓存 —— 记住最近一本书的 Book + 章节列表。
+     * 之前 loadForTts 每章都 `getById` + `getChaptersList` 全表读取，连读十章就是
+     * 十次全表查询（大书几百章时明显卡顿）。朗读期间通常连续读同一本书，缓存命中
+     * 后省掉这两次 DB 查询。内容本身仍按章实时加载，不缓存正文（避免占用内存）。
+     */
+    @Volatile
+    private var ttsBookCache: Pair<String, Pair<Book, List<BookChapter>>>? = null
+
+    /**
      * 拉取并变换章节内容，把替换规则现查一次。
      *
      * @param book 章节所在书；web 书会用它的 sourceUrl + bookUrl 拉书源、判断书源类型
@@ -106,12 +115,32 @@ class ChapterContentLoader @Inject constructor(
      * 新 LoadAndPlay 时的兜底加载入口——独立于 ReaderViewModel，是"用户离开阅读器
      * 后续章不断声"的核心实现。
      */
-    suspend fun loadForTts(bookId: String, chapterIndex: Int): TtsChapterContent? {
+    suspend fun loadForTts(
+        bookId: String,
+        chapterIndex: Int,
+        /** v2.2：失败原因回调，供 TTS 宿主展示「朗读内容加载失败 / 超时」提示。 */
+        onFailure: ((reason: FailureReason) -> Unit)? = null,
+    ): TtsChapterContent? {
         return runCatching {
             withTimeout(LOAD_TIMEOUT_MS) {
-                val book = bookRepo.getById(bookId) ?: return@withTimeout null
-                val chapters = bookRepo.getChaptersList(bookId)
-                val chapter = chapters.getOrNull(chapterIndex) ?: return@withTimeout null
+                // v2.2：同书连读复用缓存的 Book + 章节列表，省两次全表查询。
+                val cached = ttsBookCache
+                val (book, chapters) = if (cached != null && cached.first == bookId) {
+                    cached.second
+                } else {
+                    val b = bookRepo.getById(bookId) ?: return@withTimeout null
+                    val cs = bookRepo.getChaptersList(bookId)
+                    ttsBookCache = bookId to (b to cs)
+                    b to cs
+                }
+                if (chapters.isEmpty()) {
+                    onFailure?.invoke(FailureReason.NO_CHAPTERS)
+                    return@withTimeout null
+                }
+                val chapter = chapters.getOrNull(chapterIndex) ?: run {
+                    onFailure?.invoke(FailureReason.NO_CHAPTERS)
+                    return@withTimeout null
+                }
                 val content = loadAndTransform(book, chapter, chapterIndex, chapters)
                 TtsChapterContent(
                     bookTitle = book.title,
@@ -127,8 +156,15 @@ class ChapterContentLoader @Inject constructor(
                 "ChapterLoader",
                 "loadForTts failed bookId=$bookId idx=$chapterIndex: ${it.message}",
             )
+            onFailure?.invoke(
+                if (it is kotlinx.coroutines.TimeoutCancellationException) FailureReason.TIMEOUT
+                else FailureReason.ERROR
+            )
         }.getOrNull()
     }
+
+    /** v2.2：loadForTts 失败原因，供 TTS 宿主选文案。 */
+    enum class FailureReason { TIMEOUT, ERROR, NO_CHAPTERS }
 
     // ── 内部细节（与 ReaderChapterController 的 loadWebChapterContent / readChapter
     //              路径**行为等价**：同样 web 走 CacheBook/WebBook，本地走 LocalBookParser）──

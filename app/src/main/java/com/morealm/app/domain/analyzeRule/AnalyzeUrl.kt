@@ -438,7 +438,15 @@ class AnalyzeUrl(
                 option.js?.let { jsStr ->
                     evalJS(jsStr, url)?.toString()?.let { url = it }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                // v2.2：之前这里 catch 后完全静默，书源 option（method/header/body/
+                // retry/js）写错一个字符就整段失效，用户只看到"解析不到数据"无从排查。
+                // 现在打 warn 日志（含源 URL），让日志页能定位到具体是哪个源。
+                com.morealm.app.core.log.AppLog.warn(
+                    "AnalyzeUrl",
+                    "URL option 解析失败，method/header/body 等将不生效: ${e.message?.take(80)}",
+                )
+            }
         }
 
         // POST 默认不重试：书源的 POST 多为搜索/取目录（幂等），但也可能是登录之类的

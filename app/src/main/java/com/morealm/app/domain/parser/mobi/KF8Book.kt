@@ -101,20 +101,26 @@ class KF8Book(
 
     fun getTextByHref(href: String, nextHref: String): String {
         val pos = parsePosURI(href) ?: return ""
-        val nextPos = parsePosURI(nextHref) ?: return ""
+        // v2.2：末章没有 nextHref（或书源给的 href 格式异常）时，之前直接
+        // `return ""` → 末章正文全空、标题对不上、回退到 legacy 字节切片导致目录错乱。
+        // 现在 nextPos 缺失时按"读到本节末尾"处理（endFid = MAX_VALUE）。
+        val nextPos = parsePosURI(nextHref)
         val index = getIndexByFID(pos.fid)
-        val nextIndex = getIndexByFID(nextPos.fid)
+        val hasValidNext = nextPos != null && index >= 0
+        val nextIndex = if (hasValidNext) getIndexByFID(nextPos!!.fid) else -1
         val startFid = pos.fid
-        val endFid = if (index == nextIndex) nextPos.fid else Int.MAX_VALUE
+        val endFid = if (hasValidNext && index == nextIndex) nextPos!!.fid else Int.MAX_VALUE
+        if (index !in sections.indices) return ""
         val section = sections[index]
         val skel = section.skeleton
         val droppedFrags = section.frags.filter { it.index < startFid }
         var droppedFragsLength = droppedFrags.sumOf { it.length }
         val frags = section.frags.filter { it.index in startFid..endFid }
+        if (frags.isEmpty()) return ""
         val length = skel.length + frags.sumOf { it.length }
         val raw = getRaw(skel.offset, section.length)
         val lastFragDroppedLength =
-            if (index == nextIndex) frags.last().length - nextPos.offset else 0
+            if (hasValidNext && index == nextIndex) frags.last().length - nextPos!!.offset else 0
         val skeleton = ByteArray(length - pos.offset - lastFragDroppedLength)
         var leftBytes = skeleton.size
         raw.copyInto(skeleton, 0, 0, skel.length)

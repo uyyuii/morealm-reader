@@ -98,10 +98,19 @@ object BookSourceExplore {
                     jsonParser.decodeFromString(ListSerializer(ExploreKind.serializer()), ruleStr)
                 )
             } else {
-                ruleStr.split("(&&|\n)+".toRegex()).forEach { kindStr ->
-                    val kindCfg = kindStr.split("::")
-                    kinds.add(ExploreKind(kindCfg.first(), kindCfg.getOrNull(1)))
-                }
+                // v2.2：识别更多分隔文本写法 —— 之前只认 `&&` 和换行，书源里常见的
+                // `,` `;` `，` `；` 分隔（与分组 chip 的分隔符一致）会被当成一条分类
+                // 解析失败。这里统一按这些分隔符切分，并跳过空项。
+                ruleStr.split("(&&|\n|[,;，；])+".toRegex())
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .forEach { kindStr ->
+                        val kindCfg = kindStr.split("::", limit = 2)
+                        val title = kindCfg.first().trim()
+                        if (title.isNotBlank()) {
+                            kinds.add(ExploreKind(title, kindCfg.getOrNull(1)?.trim()))
+                        }
+                    }
             }
         }.onFailure {
             kinds.add(ExploreKind("ERROR:${it.localizedMessage}", it.stackTraceToString()))

@@ -331,6 +331,16 @@ fun WebDavScreen(
                     enabled = isConfigSaved,
                     onClick = onNavigateRemoteBooks,
                 )
+                // v2.2：本地书跨设备进度同步 —— 手动拉取，按「文件名+大小」匹配本地书。
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant)
+                SyncItem(
+                    icon = Icons.Default.Download,
+                    title = "立即拉取阅读进度",
+                    desc = "按文件名+大小匹配本地书，仅覆盖更新的进度",
+                    enabled = isConfigSaved && syncBookProgress,
+                    onClick = { viewModel.pullProgress() },
+                )
                 // "自动同步" item removed — it was a dead {} onClick with no
                 // VM binding. It will return in the P1 auto-backup phase as a
                 // real Switch wired to AppPreferences.autoBackup.

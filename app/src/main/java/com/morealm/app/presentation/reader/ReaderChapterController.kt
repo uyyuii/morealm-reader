@@ -66,6 +66,9 @@ internal const val EMPTY_CONTENT_PLACEHOLDER =
 internal fun isEmptyContentPlaceholder(text: String?): Boolean =
     text != null && text.startsWith("⚠ 本章内容为空")
 
+/** v2.2：网书"下一章"预载超时上限（毫秒）。 */
+private const val NEXT_CHAPTER_TIMEOUT_MS = 15_000L
+
 /**
  * Manages chapter loading, preloading, web book support, and replace rules.
  * Extracted from ReaderViewModel.
@@ -485,6 +488,13 @@ class ReaderChapterController(
     val loginPrompt: SharedFlow<BookSource> =
         _loginPrompt.asSharedFlow()
 
+    /**
+     * v2.2：章节加载相关的居中提示事件（"下一章加载中…" / "下一章节加载超时，请稍后重试"
+     * / "章节加载失败"）。extraBufferCapacity 保证 UI 未订阅时不丢事件；replay = 0。
+     */
+    private val _noticeEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val noticeEvents: SharedFlow<String> = _noticeEvents.asSharedFlow()
+
     // 旧的 `nextChapterCache` / `prevChapterCache`（@Volatile var String?）已废除——
     // 裸 String 不带 index 语义，commitChapterShift{Next,Prev} 的 fallback 路径
     // (`xxxCache != null -> xxxCache!!`) 无法验证「这是不是我想要的那一章」，
@@ -773,7 +783,11 @@ class ReaderChapterController(
                         return
                     }
                 } else {
-                    _loading.value = false
+                    // v2.2：本地书目录为空时给出明确提示，不再静默空白页
+                    publishReaderError(
+                        title = "目录中没有可阅读章节",
+                        detail = "这本书没有解析出任何章节。若为空文件、加密或不支持的格式，请更换文件重试。",
+                    )
                     return
                 }
             }
@@ -1051,10 +1065,14 @@ class ReaderChapterController(
         val chapterList = _chapters.value
         if (nextIndex >= chapterList.size) return
         val book = _book.value ?: return
+        _noticeEvents.tryEmit("下一章加载中…")
         try {
+            // v2.2：网书预载加超时，避免慢源把翻页卡在"加载中"直到协程被取消。
             withContext(Dispatchers.IO) {
                 val raw = if (isWebBook(book)) {
-                    loadWebChapterContent(book, chapterList[nextIndex], nextIndex)
+                    kotlinx.coroutines.withTimeout(NEXT_CHAPTER_TIMEOUT_MS) {
+                        loadWebChapterContent(book, chapterList[nextIndex], nextIndex)
+                    }
                 } else {
                     val localPath = book.localPath ?: return@withContext
                     LocalBookParser.readChapter(context, Uri.parse(localPath), book.format, chapterList[nextIndex])
@@ -1068,8 +1086,12 @@ class ReaderChapterController(
             // 不记 log，但必须重抛 — CancellationException 一旦被吞，结构化并发的
             // 取消传递就断了，上层 launch 会看到这个协程"成功完成"。
             throw e
+        } catch (e: java.util.concurrent.TimeoutCancellationException) {
+            AppLog.warn("Chapter", "Preload next chapter $nextIndex timeout")
+            _noticeEvents.tryEmit("下一章节加载超时，请稍后重试")
         } catch (e: Exception) {
             AppLog.warn("Chapter", "Preload next chapter $nextIndex failed", e)
+            _noticeEvents.tryEmit("章节加载失败")
         }
     }
 

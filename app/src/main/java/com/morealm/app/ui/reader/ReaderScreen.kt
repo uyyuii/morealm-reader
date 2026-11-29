@@ -423,6 +423,12 @@ fun ReaderScreen(
     LaunchedEffect(Unit) {
         viewModel.settings.styleTransferMessage.collect { msg -> centerToast.show(msg) }
     }
+    // v2.2：章节加载提示（"下一章加载中…" / "加载超时，请稍后重试" / "章节加载失败"）
+    // 来自 ReaderChapterController 的 noticeEvents，走既有居中浮层显示；之前该事件流
+    // 只有定义没有订阅者，提示发出来用户也看不到。
+    LaunchedEffect(Unit) {
+        viewModel.chapter.noticeEvents.collect { msg -> centerToast.show(msg) }
+    }
 
     val handwriting = com.morealm.app.ui.reader.annotation.rememberHandwritingFeature(
         bookId = bookId,
@@ -843,6 +849,14 @@ fun ReaderScreen(
                     com.morealm.app.domain.render.ReadingDirection.VERTICAL_RL
                 },
                 bgImageUri = readerBgImage,
+                // v2.2：竖排也能用自定义的九宫格点击区域（与横排共用 tapGrid 配置）。
+                tapGrid = tapGrid,
+                // v2.2：竖排 EPUB「跟随书籍」时传空串，保留原书 CSS 的段落排版，
+                // 不再被统一加默认的两个全角空格；其余格式/用户定义排版用原 indentConfig。
+                paragraphIndent = if (
+                    book?.format == com.morealm.app.domain.entity.BookFormat.EPUB &&
+                    !epubTypographyOverride
+                ) "" else indentConfig,
             )
         } else if (pageTurnMode == PageTurnMode.SCROLL && hasReaderTarget) {
             // SCROLL 模式专用 V2 Canvas 引擎（独立排版 + 三块面板 + pixelOffset）。

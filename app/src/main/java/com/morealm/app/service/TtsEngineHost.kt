@@ -563,7 +563,7 @@ class TtsEngineHost(
                 if (paragraphs.isEmpty()) {
                     AppLog.warn("TtsHost", "LoadAndPlay with empty paragraphs")
                     TtsEventBus.sendEvent(
-                        TtsEventBus.Event.Error("无法朗读：本章节无可读文本", canOpenSettings = false)
+                        TtsEventBus.Event.Error("本章节没有可朗读内容", canOpenSettings = false)
                     )
                     return@withLock
                 }
@@ -1130,7 +1130,18 @@ class TtsEngineHost(
         val targetIdx = curIdx + direction
         if (targetIdx < 0) return false
         AppLog.info("TtsHost", "hostSwitchChapter: bookId=$bookId target=$targetIdx (dir=$direction)")
-        val loaded = chapterContentLoader.loadForTts(bookId, targetIdx)
+        val loaded = chapterContentLoader.loadForTts(bookId, targetIdx) { reason ->
+            // v2.2：朗读内容加载失败 / 超时给出明确提示
+            val msg = when (reason) {
+                com.morealm.app.domain.reader.ChapterContentLoader.FailureReason.TIMEOUT ->
+                    "朗读内容加载超时，请稍后重试"
+                com.morealm.app.domain.reader.ChapterContentLoader.FailureReason.ERROR ->
+                    "朗读内容加载失败，请稍后重试"
+                com.morealm.app.domain.reader.ChapterContentLoader.FailureReason.NO_CHAPTERS ->
+                    "目录中没有可阅读章节"
+            }
+            TtsEventBus.sendEvent(TtsEventBus.Event.Error(msg, canOpenSettings = false))
+        }
         if (loaded == null) {
             AppLog.warn(
                 "TtsHost",
@@ -1140,6 +1151,9 @@ class TtsEngineHost(
         }
         if (loaded.content.isBlank()) {
             AppLog.warn("TtsHost", "hostSwitchChapter: content blank")
+            TtsEventBus.sendEvent(
+                TtsEventBus.Event.Error("本章节没有可朗读内容", canOpenSettings = false)
+            )
             return false
         }
         // 通过 EventBus 把命令送回自己——走和 reader 完全相同的入口，保持单一路径

@@ -113,7 +113,9 @@ class WebDavBookProgressSync @Inject constructor(
                 val raw = client.download("$progressDir/${file.name}")
                 if (raw.isEmpty()) continue
                 val remote = json.decodeFromString<BookProgress>(String(raw))
-                val local = bookRepo.getById(remote.bookId) ?: continue
+                // v2.2：先按跨设备稳定 syncKey 匹配本地书，回退 bookId。
+                // 本地书在不同设备 id 不同，靠 syncKey（文件名+大小）才能对上。
+                val local = resolveLocalBook(remote) ?: continue
                 if (shouldMerge(local, remote)) {
                     bookRepo.update(
                         local.copy(
@@ -123,7 +125,7 @@ class WebDavBookProgressSync @Inject constructor(
                             lastReadAt = remote.updatedAt,
                         )
                     )
-                    lastUploadedChapter[remote.bookId] = remote.chapterIndex
+                    lastUploadedChapter[local.id] = remote.chapterIndex
                     merged++
                 }
             } catch (e: Exception) {
@@ -132,6 +134,56 @@ class WebDavBookProgressSync @Inject constructor(
         }
         if (merged > 0) AppLog.info("WebDAV", "Merged $merged remote book progresses")
         return merged
+    }
+
+    /**
+     * v2.2：手动「立即拉取阅读进度」——与 [downloadAll] 共用合并逻辑，但发布
+     * 状态到 [WebDavStatusBus] 供 UI 显示「正在匹配…/拉取完成/失败」。
+     *
+     * @return 更新的书籍数；-1 表示同步未开 / 未配置服务器。
+     */
+    suspend fun pullProgress(): Int {
+        if (!prefs.syncBookProgress.first()) {
+            WebDavStatusBus.emit(
+                WebDavStatusBus.Status(WebDavStatusBus.Source.PROGRESS, "请先开启同步阅读进度", false)
+            )
+            return -1
+        }
+        if (prefs.webDavUrl.first().isBlank()) {
+            WebDavStatusBus.emit(
+                WebDavStatusBus.Status(WebDavStatusBus.Source.PROGRESS, "请先配置 WebDAV 服务器", false)
+            )
+            return -1
+        }
+        WebDavStatusBus.emit(
+            WebDavStatusBus.Status(WebDavStatusBus.Source.PROGRESS, "正在匹配本地书籍并拉取进度…", true)
+        )
+        return try {
+            val n = downloadAll()
+            WebDavStatusBus.emit(
+                WebDavStatusBus.Status(
+                    WebDavStatusBus.Source.PROGRESS,
+                    if (n > 0) "阅读进度拉取完成，更新 $n 本" else "阅读进度拉取完成，无更新",
+                    true,
+                )
+            )
+            n
+        } catch (e: Exception) {
+            WebDavStatusBus.emit(
+                WebDavStatusBus.Status(WebDavStatusBus.Source.PROGRESS, "阅读进度拉取失败：${e.message}", false)
+            )
+            -1
+        }
+    }
+
+    /** v2.2：按 syncKey 找本地书；老数据无 syncKey 时回退 bookId。 */
+    private suspend fun resolveLocalBook(remote: BookProgress): Book? {
+        if (remote.syncKey.isNotBlank()) {
+            val all = bookRepo.getAllBooksSync()
+            val match = all.firstOrNull { BookProgress.stableSyncKey(it) == remote.syncKey }
+            if (match != null) return match
+        }
+        return bookRepo.getById(remote.bookId)
     }
 
     /**

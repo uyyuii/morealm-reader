@@ -214,7 +214,13 @@ class ImportService : Service() {
                             // stable id（localfolder:根名/子名）：重导同一子文件夹复用同组、
                             // 不再每次建随机 UUID 新组（DAO insert REPLACE 幂等）。与用户手建
                             // 组的 UUID id / auto: / webdav: 命名空间隔离。
-                            else BookGroup(id = "localfolder:$folderName/${folder.name}", name = folder.name) to descendants
+                            // v2.2：补 parentId 指向根组，让书架能逐层浏览（根 → 子文件夹）
+                            // 而不是把所有文件夹平铺。根组 id 见下方 rootGroup。
+                            else BookGroup(
+                                id = "localfolder:$folderName/${folder.name}",
+                                name = folder.name,
+                                parentId = "localfolder:$folderName",
+                            ) to descendants
                         }
                     } else emptyList()
 
