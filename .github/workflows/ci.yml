@@ -171,10 +171,14 @@ jobs:
     name: Compile
     runs-on: ubuntu-latest
     needs: lint
+    env:
+      HAS_SIBLING_SSH_KEY: ${{ secrets.SIBLING_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup deploy key
+        # 没有 SSH key 时跳过：SIBLING_GIT_URL 也可以直接填带 token 的 HTTPS 地址。
+        if: env.HAS_SIBLING_SSH_KEY == 'true'
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SIBLING_DEPLOY_KEY }}
@@ -222,10 +226,14 @@ jobs:
     name: Unit Tests
     runs-on: ubuntu-latest
     needs: compile
+    env:
+      HAS_SIBLING_SSH_KEY: ${{ secrets.SIBLING_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup deploy key
+        # 没有 SSH key 时跳过：SIBLING_GIT_URL 也可以直接填带 token 的 HTTPS 地址。
+        if: env.HAS_SIBLING_SSH_KEY == 'true'
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SIBLING_DEPLOY_KEY }}
@@ -269,10 +277,14 @@ jobs:
     name: Build APK
     runs-on: ubuntu-latest
     needs: test
+    env:
+      HAS_SIBLING_SSH_KEY: ${{ secrets.SIBLING_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup deploy key
+        # 没有 SSH key 时跳过：SIBLING_GIT_URL 也可以直接填带 token 的 HTTPS 地址。
+        if: env.HAS_SIBLING_SSH_KEY == 'true'
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SIBLING_DEPLOY_KEY }}

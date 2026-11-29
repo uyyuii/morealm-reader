@@ -18,6 +18,8 @@ jobs:
   release:
     name: Build & Publish
     runs-on: ubuntu-latest
+    env:
+      HAS_SIBLING_SSH_KEY: ${{ secrets.SIBLING_DEPLOY_KEY != '' }}
 
     steps:
       - name: Checkout
@@ -26,6 +28,7 @@ jobs:
           fetch-depth: 0   # 需要历史以便后续可能的 git log 增强
 
       - name: Setup deploy key
+        if: env.HAS_SIBLING_SSH_KEY == 'true'
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SIBLING_DEPLOY_KEY }}
