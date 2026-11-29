@@ -337,6 +337,25 @@ class ReaderSettingsController(
         scope.launch { prefs.setHeaderFooter(key, value) }
     }
 
+    /** v2.3：一次写入全部 6 个页眉页脚槽（自定义页脚内容 + 位置）。 */
+    fun setHeaderFooterSlots(values: Map<String, String>) {
+        val pairs = values.mapNotNull { (slot, value) ->
+            val key = when (slot) {
+                "headerLeft" -> AppPreferences.Keys.HEADER_LEFT
+                "headerCenter" -> AppPreferences.Keys.HEADER_CENTER
+                "headerRight" -> AppPreferences.Keys.HEADER_RIGHT
+                "footerLeft" -> AppPreferences.Keys.FOOTER_LEFT
+                "footerCenter" -> AppPreferences.Keys.FOOTER_CENTER
+                "footerRight" -> AppPreferences.Keys.FOOTER_RIGHT
+                else -> return@mapNotNull null
+            }
+            key to value
+        }
+        scope.launch {
+            pairs.forEach { (key, value) -> prefs.setHeaderFooter(key, value) }
+        }
+    }
+
     // ══════════════════════════════════════════════════════════════
     // Setters — visual style (write to Room via activeStyle)
     // ══════════════════════════════════════════════════════════════

@@ -853,6 +853,7 @@ object AppModule {
     @Provides fun provideReadProgressDao(db: AppDatabase): ReadProgressDao = db.readProgressDao()
     @Provides fun provideThemeDao(db: AppDatabase): ThemeDao = db.themeDao()
     @Provides fun provideReadStatsDao(db: AppDatabase): ReadStatsDao = db.readStatsDao()
+    @Provides fun provideReadRecordDao(db: AppDatabase): ReadRecordDao = db.readRecordDao()
     @Provides fun provideBookmarkDao(db: AppDatabase): BookmarkDao = db.bookmarkDao()
     @Provides fun provideHighlightDao(db: AppDatabase): HighlightDao = db.highlightDao()
     @Provides fun provideHighlightWordDao(db: AppDatabase): HighlightWordDao = db.highlightWordDao()

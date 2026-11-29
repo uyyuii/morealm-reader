@@ -99,6 +99,12 @@ class AppPreferences @Inject constructor(
         val WEBDAV_USER = stringPreferencesKey("webdav_user")
         val WEBDAV_PASS = stringPreferencesKey("webdav_pass")
         val SHELF_VIEW_MODE = stringPreferencesKey("shelf_view_mode")
+        /** v2.3：书架封面宽度（dp）。0 = 自动填满网格单元。 */
+        val SHELF_COVER_WIDTH = intPreferencesKey("shelf_cover_width")
+        /** v2.3：书架网格列数。0 = 按窗口宽度自动决定。 */
+        val SHELF_GRID_COLUMNS = intPreferencesKey("shelf_grid_columns")
+        /** v2.3：书架每页显示行数。0 = 不按行分页；>0 时每页容量 = 行数 × 列数。 */
+        val SHELF_GRID_ROWS = intPreferencesKey("shelf_grid_rows")
         /** v2.2：上次停留的底部标签页索引（进程被系统回收后恢复用）。 */
         val LAST_SELECTED_TAB = intPreferencesKey("last_selected_tab")
         /**
@@ -442,6 +448,13 @@ class AppPreferences @Inject constructor(
 
     val shelfViewMode: Flow<String> = context.dataStore.data
         .map { it[Keys.SHELF_VIEW_MODE] ?: "grid" }
+
+    val shelfCoverWidth: Flow<Int> = context.dataStore.data
+        .map { it[Keys.SHELF_COVER_WIDTH] ?: 0 }
+    val shelfGridColumns: Flow<Int> = context.dataStore.data
+        .map { it[Keys.SHELF_GRID_COLUMNS] ?: 0 }
+    val shelfGridRows: Flow<Int> = context.dataStore.data
+        .map { it[Keys.SHELF_GRID_ROWS] ?: 0 }
 
     /** v2.2：上次停留的底部标签页索引，默认 0（首页）。 */
     val lastSelectedTab: Flow<Int> = context.dataStore.data
@@ -825,6 +838,9 @@ class AppPreferences @Inject constructor(
 
     suspend fun setTtsAutoFollowPage(enabled: Boolean) = update(Keys.TTS_AUTO_FOLLOW_PAGE, enabled)
     suspend fun setShelfViewMode(mode: String) = update(Keys.SHELF_VIEW_MODE, mode)
+    suspend fun setShelfCoverWidth(dp: Int) = update(Keys.SHELF_COVER_WIDTH, dp.coerceIn(0, 260))
+    suspend fun setShelfGridColumns(count: Int) = update(Keys.SHELF_GRID_COLUMNS, count.coerceIn(0, 8))
+    suspend fun setShelfGridRows(count: Int) = update(Keys.SHELF_GRID_ROWS, count.coerceIn(0, 8))
     /** v2.2：保存当前底部标签页索引。 */
     suspend fun setLastSelectedTab(index: Int) = update(Keys.LAST_SELECTED_TAB, index)
     suspend fun setLastImportLocationUri(uri: String) = update(Keys.LAST_IMPORT_LOCATION_URI, uri)

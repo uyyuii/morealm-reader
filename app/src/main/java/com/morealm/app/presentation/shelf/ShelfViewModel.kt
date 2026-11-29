@@ -382,6 +382,26 @@ class ShelfViewModel @Inject constructor(
         viewModelScope.launch { prefs.setShelfViewMode(mode) }
     }
 
+    /** v2.3：封面宽度（dp），0=自适应。 */
+    val shelfCoverWidth: StateFlow<Int> = prefs.shelfCoverWidth
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    /** v2.3：网格列数，0=按窗口宽度自动。 */
+    val shelfGridColumns: StateFlow<Int> = prefs.shelfGridColumns
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    /** v2.3：每页行数，0=不按行分页。 */
+    val shelfGridRows: StateFlow<Int> = prefs.shelfGridRows
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    fun setShelfCoverWidth(dp: Int) {
+        viewModelScope.launch { prefs.setShelfCoverWidth(dp) }
+    }
+    fun setShelfGridColumns(count: Int) {
+        viewModelScope.launch { prefs.setShelfGridColumns(count) }
+    }
+    fun setShelfGridRows(count: Int) {
+        viewModelScope.launch { prefs.setShelfGridRows(count) }
+    }
+
     fun rememberImportLocation(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val location = resolveImportLocation(uri)

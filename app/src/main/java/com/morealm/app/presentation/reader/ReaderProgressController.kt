@@ -5,6 +5,7 @@ import com.morealm.app.domain.entity.ReadProgress
 import com.morealm.app.domain.entity.ReadStats
 import com.morealm.app.domain.repository.BookRepository
 import com.morealm.app.domain.repository.ReadStatsRepository
+import com.morealm.app.domain.repository.ReadRecordRepository
 import com.morealm.app.core.log.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,8 @@ import java.util.Locale
 class ReaderProgressController(
     private val bookRepo: BookRepository,
     private val readStatsRepo: ReadStatsRepository,
+    /** v2.3：按书记录阅读时长，书删除后记录仍保留。 */
+    private val readRecordRepo: ReadRecordRepository,
     private val scope: CoroutineScope,
     /** Lazily provide the page turn mode from settings */
     private val pageTurnMode: () -> PageTurnMode,
@@ -356,6 +359,8 @@ class ReaderProgressController(
                 pagesRead = (existing?.pagesRead ?: 0) + 1,
             )
             readStatsRepo.save(stats)
+            // v2.3：同时写入天×书记录（冗余书名/封面），供每本书时长与周/月/年统计使用。
+            runCatching { chapterProvider().book.value?.let { readRecordRepo.addSession(it, durationMs) } }
         } catch (_: Exception) {}
     }
 

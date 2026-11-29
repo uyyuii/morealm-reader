@@ -108,6 +108,10 @@ fun ProfileScreen(
     val totalReadMs by profileViewModel.totalReadMs.collectAsStateWithLifecycle()
     val todayReadMs by profileViewModel.todayReadMs.collectAsStateWithLifecycle()
     val recentDays by profileViewModel.recentDays.collectAsStateWithLifecycle()
+    // v2.3：按书时长 + 周/月/年视图
+    val bookDurations by profileViewModel.bookDurations.collectAsStateWithLifecycle()
+    val readingPeriod by profileViewModel.readingPeriod.collectAsStateWithLifecycle()
+    val periodBuckets by profileViewModel.periodBuckets.collectAsStateWithLifecycle()
     val annualReport by profileViewModel.annualReport.collectAsStateWithLifecycle()
     var showAnnualReport by remember { mutableStateOf(false) }
     // 「跟随系统」开启时，给用户配置日 / 夜默认主题的选择对话框可见性。
@@ -173,6 +177,10 @@ fun ProfileScreen(
             totalReadMs = totalReadMs,
             todayReadMs = todayReadMs,
             streak = recentDays,
+            bookDurations = bookDurations,
+            period = readingPeriod,
+            periodBuckets = periodBuckets,
+            onPeriodChange = { profileViewModel.setReadingPeriod(it) },
             onOpenBook = onOpenReadBook,
             onAnnualReport = { profileViewModel.loadAnnualReport(); showAnnualReport = true },
         )

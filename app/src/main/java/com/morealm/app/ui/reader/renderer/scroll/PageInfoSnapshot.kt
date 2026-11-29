@@ -35,6 +35,8 @@ internal data class PageInfoSlotContext(
     val scrollPercentOverride: Float? = null,
     val readProgress: String? = null,
     val bookName: String = "MoRealm",
+    /** v2.3：全书进度百分比 0..100，null 表示不可用。 */
+    val bookPercent: Float? = null,
 )
 
 /**
@@ -43,7 +45,22 @@ internal data class PageInfoSlotContext(
 internal fun resolvePageInfoSlot(
     slot: String,
     context: PageInfoSlotContext,
-): PageInfoSlotValue = when (slot) {
+): PageInfoSlotValue {
+    // v2.3：多内容槽。把每个 token 的显示值拼成一行文本；电池图标退化为 "xx%" 文本，
+    // 这样 Compose 与原生 Canvas 两条路径都能用同一个解析器，避免显示不一致。
+    if (slot.contains('|')) {
+        val parts = slot.split('|').mapNotNull { token ->
+            when (val value = resolvePageInfoSlot(token.trim(), context)) {
+                PageInfoSlotValue.None -> null
+                is PageInfoSlotValue.Text -> value.value
+                is PageInfoSlotValue.Battery -> "${value.level}%"
+                is PageInfoSlotValue.TimeBattery ->
+                    if (value.batteryFirst) "${value.level}%  ${value.time}" else "${value.time}  ${value.level}%"
+            }
+        }
+        return if (parts.isEmpty()) PageInfoSlotValue.None else PageInfoSlotValue.Text(parts.joinToString("  "))
+    }
+    return when (slot) {
     "chapter" -> PageInfoSlotValue.Text(context.chapterTitle)
     "time" -> PageInfoSlotValue.Text(context.currentTime)
     "battery" -> PageInfoSlotValue.Battery(
@@ -95,7 +112,14 @@ internal fun resolvePageInfoSlot(
     } else {
         PageInfoSlotValue.None
     }
+    // ── v2.3 新增 token ──
+    "book_percent" -> context.bookPercent?.let { PageInfoSlotValue.Text(formatPageInfoPercent(it)) }
+        ?: PageInfoSlotValue.None
+    "remaining" -> PageInfoSlotValue.Text(
+        "剩 ${(context.pageCount - context.pageIndex - 1).coerceAtLeast(0)} 页",
+    )
     else -> PageInfoSlotValue.None
+    }
 }
 
 private fun formatPageInfoPercent(value: Float): String =
@@ -149,6 +173,7 @@ class PageInfoSnapshotProvider internal constructor(
             batteryCharging = spec.batteryCharging,
             currentTime = spec.currentTime,
             scrollPercentOverride = spec.scrollPercent,
+            bookPercent = cfg.bookPercent.takeIf { it >= 0f },
         )
         fun line(left: String, center: String, right: String): PageInfoLineSnapshot =
             PageInfoLineSnapshot(
@@ -220,8 +245,9 @@ internal fun calculatePageInfoVersion(
         config.footerCenter,
         config.footerRight,
     ).map { gateInfoSlot(it, config.showChapterName, config.showTimeBattery) }
-    val usesTime = slots.any { it == "time" || it == "time_battery" || it == "battery_time" || it == "time_battery_pct" }
-    val usesBattery = slots.any { it == "battery" || it == "battery_pct" || it == "time_battery" || it == "battery_time" || it == "time_battery_pct" }
+    val tokens = slots.flatMap { it.split('|') }
+    val usesTime = tokens.any { it == "time" || isTimeBatteryToken(it) }
+    val usesBattery = tokens.any { it == "battery" || it == "battery_pct" || isTimeBatteryToken(it) }
 
     var version = 1_125_899_906_842_597L
     fun mix(value: Int) {

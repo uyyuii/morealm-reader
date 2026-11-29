@@ -150,6 +150,9 @@ fun ReaderSettingsPanel(
     showTxtChapterRegex: Boolean = false,
     footerRight: String = "page_progress",
     onFooterRightChange: (String) -> Unit = {},
+    /** v2.3：全部 6 个页眉页脚槽当前值，供「自定义页脚」一次写入位置 + 内容。 */
+    infoSlots: Map<String, String> = emptyMap(),
+    onInfoSlotsReplace: (Map<String, String>) -> Unit = {},
     /**
      * #1：「恢复默认」一键回退所有阅读相关设置。
      * 触发 [com.morealm.app.presentation.reader.ReaderSettingsController.resetAllToFactoryDefaults]，
@@ -161,6 +164,21 @@ fun ReaderSettingsPanel(
     val moColors = LocalMoRealmColors.current
     var fontSize by remember { mutableFloatStateOf(currentFontSize) }
     var selectedFont by remember { mutableStateOf(currentFont) }
+    // v2.3：页脚自定义对话框开关
+    var showPageInfoCustomDialog by remember { mutableStateOf(false) }
+    if (showPageInfoCustomDialog) {
+        PageInfoCustomDialog(
+            slots = infoSlots,
+            onSave = { slot, content ->
+                // 自定义内容只放在用户选的位置，其余槽清空，避免同一信息重复出现。
+                val replacement = PAGE_INFO_SLOT_KEYS.associateWith { "none" }.toMutableMap()
+                replacement[slot] = content
+                onInfoSlotsReplace(replacement)
+                showPageInfoCustomDialog = false
+            },
+            onDismiss = { showPageInfoCustomDialog = false },
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
@@ -371,7 +389,7 @@ fun ReaderSettingsPanel(
 
             Spacer(Modifier.height(8.dp))
 
-            // ── 页码显示 ──
+            // ── 页码 / 页脚信息 ──
             Text("页码显示", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
             Spacer(Modifier.height(6.dp))
@@ -397,6 +415,16 @@ fun ReaderSettingsPanel(
                             selectedLabelColor = MaterialTheme.colorScheme.primary),
                     )
                 }
+                FilterChip(
+                    selected = false,
+                    onClick = { showPageInfoCustomDialog = true },
+                    label = { Text("自定义…", style = MaterialTheme.typography.bodySmall) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Settings, null, modifier = Modifier.size(14.dp))
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)),
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -613,6 +641,37 @@ fun ReaderSettingsPanel(
                             selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
                             selectedLabelColor = MaterialTheme.colorScheme.primary),
                     )
+                }
+            }
+
+            // ── v2.3：实时排版预览 ──
+            // 之前预设瓦片只按 textSize 缩放单个 "Aa"，行距/段距 chip 改了预览也不动，
+            // 用户误以为设置无效。这里用真实字号/行距/段距/缩进渲染两行示例，随 chip 即时刷新。
+            Spacer(Modifier.height(12.dp))
+            Text("排版预览", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                val previewLines = listOf("天地玄黄，宇宙洪荒。", "日月盈昃，辰宿列张。")
+                previewLines.forEachIndexed { index, line ->
+                    Text(
+                        text = if (index == 0 && firstLineIndent > 0) {
+                            "　".repeat(firstLineIndent) + line
+                        } else line,
+                        fontSize = currentFontSize.sp,
+                        lineHeight = (currentFontSize * currentLineHeight).sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        maxLines = 2,
+                    )
+                    if (index < previewLines.lastIndex && paragraphSpacing > 0) {
+                        Spacer(Modifier.height(paragraphSpacing.dp))
+                    }
                 }
             }
 
@@ -993,4 +1052,93 @@ fun ImageViewerDialog(
             }
         }
     }
+}
+
+// ══════════════════════════════════════════════════════════════
+// v2.3：页脚信息自定义（内容多选 + 位置单选）
+// ══════════════════════════════════════════════════════════════
+
+internal val PAGE_INFO_SLOT_KEYS = listOf(
+    "headerLeft", "headerCenter", "headerRight",
+    "footerLeft", "footerCenter", "footerRight",
+)
+
+private val PAGE_INFO_SLOT_LABELS = mapOf(
+    "headerLeft" to "顶部左", "headerCenter" to "顶部中", "headerRight" to "顶部右",
+    "footerLeft" to "底部左", "footerCenter" to "底部中", "footerRight" to "底部右",
+)
+
+private val PAGE_INFO_TOKEN_OPTIONS = listOf(
+    "battery_pct" to "电池电量",
+    "battery" to "电池图标",
+    "time" to "时间",
+    "page" to "本章页码",
+    "book_percent" to "全书百分比",
+    "remaining" to "本章剩余页数",
+    "chapter_progress" to "全书章节进度",
+    "chapter" to "章节名",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PageInfoCustomDialog(
+    slots: Map<String, String>,
+    onSave: (slot: String, content: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialSlot = remember(slots) {
+        PAGE_INFO_SLOT_KEYS.firstOrNull { slots[it] != null && slots[it] != "none" } ?: "footerRight"
+    }
+    var selectedSlot by remember(slots) { mutableStateOf(initialSlot) }
+    var selectedTokens by remember(slots) {
+        mutableStateOf(
+            (slots[initialSlot] ?: "page_progress").split('|').map { it.trim() }.toSet(),
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义页脚信息") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("显示位置", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PAGE_INFO_SLOT_KEYS.forEach { key ->
+                        FilterChip(
+                            selected = selectedSlot == key,
+                            onClick = { selectedSlot = key },
+                            label = { Text(PAGE_INFO_SLOT_LABELS[key] ?: key,
+                                style = MaterialTheme.typography.bodySmall) },
+                        )
+                    }
+                }
+                Text("显示内容（可多选）", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PAGE_INFO_TOKEN_OPTIONS.forEach { (token, label) ->
+                        FilterChip(
+                            selected = token in selectedTokens,
+                            onClick = {
+                                selectedTokens = if (token in selectedTokens) {
+                                    selectedTokens - token
+                                } else {
+                                    selectedTokens + token
+                                }
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val content = if (selectedTokens.isEmpty()) "none"
+                else PAGE_INFO_TOKEN_OPTIONS.map { it.first }
+                    .filter { it in selectedTokens }.joinToString("|")
+                onSave(selectedSlot, content)
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

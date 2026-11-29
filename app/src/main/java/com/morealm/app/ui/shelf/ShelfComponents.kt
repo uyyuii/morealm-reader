@@ -202,6 +202,8 @@ fun BookGridItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     selected: Boolean = false,
+    /** v2.3：封面宽度（dp）；0 = 自动填满网格单元。 */
+    coverWidthDp: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val moColors = LocalMoRealmColors.current
@@ -216,7 +218,7 @@ fun BookGridItem(
     ) {
         // Cover — customCoverUrl 优先于 coverUrl（空时退回）
         Box(
-            modifier = Modifier
+            modifier = (if (coverWidthDp > 0) Modifier.width(coverWidthDp.dp) else Modifier.fillMaxWidth())
                 .aspectRatio(0.7f)
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -351,16 +353,18 @@ fun BookGridItem(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
-        if (book.author.isNotBlank()) {
-            Text(
-                text = book.author,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-        }
+        // v2.3：第二行改为阅读进度百分比（保留一位小数），不再显示作者。
+        Text(
+            text = "%.1f%%".format((book.readProgress * 100f).coerceIn(0f, 100f)),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -1019,13 +1023,16 @@ fun BookListItem(
             )
             Spacer(Modifier.height(3.dp))
 
-            // Row 2: Author · Format
+            // v2.3：Row 2 改为阅读进度（一位小数）· 格式，不再显示作者。
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (book.author.isNotBlank()) {
-                    Text(book.author, style = subStyle, color = subColor, maxLines = 1,
-                        modifier = Modifier.weight(1f, fill = false))
-                    Text(" · ", style = subStyle, color = subColor.copy(alpha = 0.5f))
-                }
+                Text(
+                    "%.1f%%".format((book.readProgress * 100f).coerceIn(0f, 100f)),
+                    style = subStyle.copy(fontFeatureSettings = "tnum"),
+                    color = subColor,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(" · ", style = subStyle, color = subColor.copy(alpha = 0.5f))
                 Text(
                     book.format.name,
                     style = subStyle,

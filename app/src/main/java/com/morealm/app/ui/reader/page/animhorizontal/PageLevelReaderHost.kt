@@ -66,6 +66,7 @@ import com.morealm.app.ui.reader.renderer.scroll.EpubImageHitTester
 import com.morealm.app.ui.reader.renderer.scroll.IMAGE_HIT_TOLERANCE_DP
 import com.morealm.app.ui.reader.renderer.scroll.LINK_HIT_TOLERANCE_DP
 import com.morealm.app.ui.reader.renderer.scroll.PAGED_INFO_BAR_LINE_DP
+import com.morealm.app.ui.reader.renderer.scroll.PAGE_INFO_EDGE_DP
 import com.morealm.app.ui.reader.renderer.scroll.linkNearPixel
 import com.morealm.app.ui.reader.renderer.scroll.PageInfoBarSpec
 import com.morealm.app.ui.reader.renderer.scroll.ScrollCanvasInfoBarConfig
@@ -1076,8 +1077,10 @@ fun PageLevelReaderHost(
             val infoTopInsetDp = if (infoStatusBarTop.value >= infoCutoutTop.value) infoStatusBarTop else infoCutoutTop
             val infoBottomInsetDp = if (infoNavBarBottom.value >= infoCutoutBottom.value) infoNavBarBottom else infoCutoutBottom
             // 底部圆角让位：footer 左右额外内缩，避免全面屏 R 角裁切角落电量 / 时间。
+            // v2.3：页脚不再沿用正文的 24dp 阅读边距，改用独立的小边距（PAGE_INFO_EDGE_DP），
+            // 否则页码离右下角很远。圆角让位按这个小边距计算，二者之和 = max(8dp, 0.8×R)。
             val infoCornerInsetDp = rememberBottomCornerInsetDp(
-                existingHorizontalDp = (infoBar?.paddingHorizontal ?: 0).dp,
+                existingHorizontalDp = PAGE_INFO_EDGE_DP.dp,
                 bottomSystemInsetDp = infoBottomInsetDp,
             )
             val pageInfoVersion = calculatePageInfoVersion(

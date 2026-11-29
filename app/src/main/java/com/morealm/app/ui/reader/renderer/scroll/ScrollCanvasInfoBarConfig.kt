@@ -33,6 +33,8 @@ data class ScrollCanvasInfoBarConfig(
     val footerLeft: String,
     val footerCenter: String,
     val footerRight: String,
+    /** v2.3：全书进度百分比（0..100）；-1 = 不可用。供 "book_percent" token 使用。 */
+    val bookPercent: Float = -1f,
 )
 
 /**
@@ -46,13 +48,26 @@ data class ScrollCanvasInfoBarConfig(
  * 进度、关「章节名」误藏页脚时间电量（见本文件 showChapterName/showTimeBattery 注释的
  * 原始意图）。token 集合对齐 PageContentDrawer.infoSlotText / Reader.InfoSlotContent。
  */
-internal fun gateInfoSlot(slot: String, showChapterName: Boolean, showTimeBattery: Boolean): String =
-    when (slot) {
+internal fun gateInfoSlot(slot: String, showChapterName: Boolean, showTimeBattery: Boolean): String {
+    // v2.3：一个槽可以放多项内容，用 '|' 分隔（如 "time|battery_pct|page|book_percent|remaining"）。
+    // 逐项门控后重新拼回，全部被关掉时返回 "none"。
+    if (slot.contains('|')) {
+        val kept = slot.split('|').map { gateInfoSlot(it.trim(), showChapterName, showTimeBattery) }
+            .filter { it.isNotBlank() && it != "none" }
+        return if (kept.isEmpty()) "none" else kept.joinToString("|")
+    }
+    return when (slot) {
         "chapter" -> if (showChapterName) slot else "none"
         "time", "battery", "battery_pct", "time_battery", "battery_time", "time_battery_pct" ->
             if (showTimeBattery) slot else "none"
         else -> slot
     }
+}
+
+/** v2.3：判断 token 是否属于「时间/电量」类（用于版本键与预览）。 */
+internal fun isTimeBatteryToken(token: String): Boolean = token in setOf(
+    "time", "battery", "battery_pct", "time_battery", "battery_time", "time_battery_pct",
+)
 
 /**
  * header 三 slot 经 [gateInfoSlot] 门控后是否还有任一内容。

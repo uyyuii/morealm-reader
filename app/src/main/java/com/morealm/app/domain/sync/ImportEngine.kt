@@ -393,8 +393,9 @@ class ImportEngine @Inject constructor(
      * 1. `coverUrl == null` 且 extras 无 [EXTRAS_ENRICH_REPAIRED] 标记 —— enrichment 从未
      *    成功跑完过。补跑一轮后**无论有没有提出封面都写标记**：本身无封面的书没有标记会
      *    每次启动被重新解析一遍（大 EPUB 数秒），标记就是防这个的。
-     * 2. `coverUrl` 指向本地文件但文件已不存在 —— 封面写在 cacheDir/epub_covers，系统清
-     *    缓存即失。重提取会写回同一路径，自然自愈，无需标记。
+     * 2. `coverUrl` 指向本地文件但文件已不存在 —— 老版本封面写在 cacheDir/epub_covers，
+     *    系统清缓存即失；v2.3 起重提取写到 filesDir/covers/imported，DB 路径随之更新，
+     *    老书启动后自动迁移到持久目录，无需标记。
      *
      * 只回填展示性空缺（封面 / 空简介 / 空分类），**不碰 title/author/isComic**：导入至今
      * 用户可能已手动改名，enrichment 的元数据覆盖语义在事后补跑时会变成静默覆盖用户编辑。

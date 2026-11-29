@@ -1046,6 +1046,7 @@ fun ReaderScreen(
                     footerLeft = ftrLeft,
                     footerCenter = ftrCenter,
                     footerRight = ftrRight,
+                    bookPercent = (book?.readProgress ?: 0f) * 100f,
                 ),
                 // v1.5 page-level 重构遗留桥梁缺失修复：SCROLL 模式之前由 Reader.kt:1385 SCROLL
                 // 早退直接吞掉音量键，新引擎走 Host 内 LaunchedEffect 桥到 pageFactory.moveToNext/Prev 瞬切。
@@ -1224,6 +1225,7 @@ fun ReaderScreen(
                     footerLeft = ftrLeft,
                     footerCenter = ftrCenter,
                     footerRight = ftrRight,
+                    bookPercent = (book?.readProgress ?: 0f) * 100f,
                 ),
                 onChapterIndexChange = { newIdx ->
                     viewModel.chapter.setCurrentChapterIndexFromScroll(newIdx)
@@ -1812,6 +1814,11 @@ fun ReaderScreen(
                 onCustomTxtChapterRegexSave = viewModel::setCustomTxtChapterRegex,
                 footerRight = ftrRight,
                 onFooterRightChange = { viewModel.settings.setHeaderFooter("footerRight", it) },
+                infoSlots = mapOf(
+                    "headerLeft" to hdrLeft, "headerCenter" to hdrCenter, "headerRight" to hdrRight,
+                    "footerLeft" to ftrLeft, "footerCenter" to ftrCenter, "footerRight" to ftrRight,
+                ),
+                onInfoSlotsReplace = { viewModel.settings.setHeaderFooterSlots(it) },
                 // #1 还原默认排版参数
                 onResetStyle = { viewModel.settings.resetAllToFactoryDefaults() },
                 onDismiss = viewModel::hideSettingsPanel,

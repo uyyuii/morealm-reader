@@ -168,7 +168,9 @@ class MoRealmApp : Application(), ImageLoaderFactory {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("image_cache"))
+                    // v2.3：移到 filesDir —— cacheDir 会被系统「清理缓存」删除，
+                    // 目录里既有封面解码缓存也有书源网络封面，删后书架大片白图。
+                    .directory(filesDir.resolve("covers/image_cache"))
                     .maxSizeBytes(200L * 1024 * 1024)
                     .build()
             }

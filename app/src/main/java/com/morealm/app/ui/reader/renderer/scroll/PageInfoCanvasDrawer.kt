@@ -40,7 +40,8 @@ internal class PageInfoCanvasDrawer {
         snapshot.footer?.let { line ->
             val contentBottom = height - snapshot.bottomInsetPx
             val contentTop = contentBottom - max(0f, snapshot.lineHeightPx - FOOTER_TOP_PADDING_DP * snapshot.density)
-            val horizontal = snapshot.paddingHorizontalPx + snapshot.cornerInsetPx
+            // v2.3：与 Compose 路径一致，页脚用 8dp 小边距贴角，不再叠加正文阅读边距。
+            val horizontal = PAGE_INFO_EDGE_DP * snapshot.density + snapshot.cornerInsetPx
             drawLine(
                 canvas = canvas,
                 line = line,

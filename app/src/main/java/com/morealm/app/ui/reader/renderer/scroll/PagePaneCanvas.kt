@@ -136,6 +136,12 @@ fun PagePaneCanvas(
 internal const val PAGED_INFO_BAR_LINE_DP = 20
 
 /**
+ * v2.3：页脚专用左右边距（dp）。不再沿用正文阅读边距（默认 24dp），
+ * 否则页码离屏幕右下角过远。圆角让位在此之上叠加，最终 = max(8dp, 0.8×圆角半径)。
+ */
+internal const val PAGE_INFO_EDGE_DP = 8
+
+/**
  * 画 `<hr/>` 分隔线，消费 hr 段声明的线色 / 线型 / 线宽。
  *
  * `hr.line { border-style: dotted; border-color: #CCC; border-top: 0.5px }` 这类
@@ -231,6 +237,7 @@ private fun BoxScope.PageInfoBars(spec: PageInfoBarSpec) {
         currentTime = spec.currentTime,
         textColor = cfg.textColor,
         scrollPercentOverride = spec.scrollPercent,
+        bookPercent = cfg.bookPercent.takeIf { it >= 0f },
         modifier = Modifier
             .align(Alignment.TopStart)
             .fillMaxWidth()
@@ -257,14 +264,16 @@ private fun BoxScope.PageInfoBars(spec: PageInfoBarSpec) {
         currentTime = spec.currentTime,
         textColor = cfg.textColor,
         scrollPercentOverride = spec.scrollPercent,
+        bookPercent = cfg.bookPercent.takeIf { it >= 0f },
         modifier = Modifier
             .align(Alignment.BottomStart)
             .fillMaxWidth()
             .height(PAGED_INFO_BAR_LINE_DP.dp + spec.bottomInsetDp)
+            // v2.3：页脚贴角——不再用正文 24dp 边距，改为 8dp + 圆角让位。
             .padding(
-                top = 4.dp,
-                start = cfg.paddingHorizontal.dp + spec.cornerInsetDp,
-                end = cfg.paddingHorizontal.dp + spec.cornerInsetDp,
+                top = 2.dp,
+                start = PAGE_INFO_EDGE_DP.dp + spec.cornerInsetDp,
+                end = PAGE_INFO_EDGE_DP.dp + spec.cornerInsetDp,
                 bottom = spec.bottomInsetDp,
             ),
     )

@@ -16,7 +16,9 @@ import kotlin.math.max
  * 水平边距之上）。
  *
  * - Android 12+（API 31）：读硬件底部圆角真实半径（取左右较大者）。内缩量 =
- *   半径 × 0.8 − 已有水平边距；有圆角时下限补到 6dp（半径大 / 边距大时也至少留一点）。
+ *   半径 × 0.8 − 页脚已有水平边距，且不小于 0。
+ *   v2.3：不再强制 6dp 下限——该下限叠加在用户边距上，导致页码离右下角总有
+ *   30dp 以上的空白；现在「页脚边距 + 圆角让位」= max(页脚边距, 0.8×圆角半径)。
  * - 旧系统无该 API：有底部系统栏 inset（多为全面屏手势导航）→ 按经验 20dp 圆角兜底；
  *   直角屏 / 实体导航键 → 0（不内缩）。
  *
@@ -40,10 +42,10 @@ fun rememberBottomCornerInsetDp(
         when {
             radiusPx > 0 -> {
                 val radiusDp = with(density) { radiusPx.toDp() }
-                (radiusDp * 0.8f - existingHorizontalDp).coerceAtLeast(6.dp)
+                (radiusDp * 0.8f - existingHorizontalDp).coerceAtLeast(0.dp)
             }
             // 旧系统无 RoundedCorner API：有底部系统栏 inset → 多为全面屏，按经验圆角兜底
-            bottomSystemInsetDp > 0.dp -> (20.dp * 0.8f - existingHorizontalDp).coerceAtLeast(6.dp)
+            bottomSystemInsetDp > 0.dp -> (20.dp * 0.8f - existingHorizontalDp).coerceAtLeast(0.dp)
             else -> 0.dp
         }
     }

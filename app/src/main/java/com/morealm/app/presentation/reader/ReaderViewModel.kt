@@ -112,6 +112,7 @@ class ReaderViewModel @Inject constructor(
     private val bookRepo: BookRepository,
     private val prefs: AppPreferences,
     private val readStatsRepo: ReadStatsRepository,
+    private val readRecordRepo: com.morealm.app.domain.repository.ReadRecordRepository,
     private val bookmarkRepo: BookmarkRepository,
     private val highlightRepo: com.morealm.app.domain.repository.HighlightRepository,
     private val replaceRuleRepo: ReplaceRuleRepository,
@@ -165,6 +166,7 @@ class ReaderViewModel @Inject constructor(
     val progress: ReaderProgressController = ReaderProgressController(
         bookRepo = bookRepo,
         readStatsRepo = readStatsRepo,
+        readRecordRepo = readRecordRepo,
         scope = viewModelScope,
         pageTurnMode = { settings.pageTurnMode.value },
         // P1-B WebDav progress sync hook — `maybeUpload` self-throttles on

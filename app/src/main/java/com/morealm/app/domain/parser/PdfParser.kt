@@ -123,7 +123,8 @@ object PdfParser {
     }
 
     fun extractCover(context: Context, uri: Uri): String? {
-        val cacheDir = File(context.cacheDir, "pdf_covers/${uri.hashCode()}")
+        // v2.3：持久化到 filesDir，避免系统清缓存后封面丢失。
+        val cacheDir = File(context.filesDir, "covers/imported/pdf/${uri.hashCode()}")
         cacheDir.mkdirs()
         val coverFile = File(cacheDir, "cover.jpg")
         if (coverFile.exists()) return coverFile.absolutePath

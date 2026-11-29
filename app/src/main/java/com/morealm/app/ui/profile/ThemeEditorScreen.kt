@@ -385,21 +385,28 @@ fun ThemeEditorScreen(
                     Text("预览效果", style = MaterialTheme.typography.labelSmall,
                         color = previewAccentColor)
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        listOf(
-                            "${cssOverrides.paragraphIndent.orEmpty()}天地玄黄，宇宙洪荒。",
-                            "${cssOverrides.paragraphIndent.orEmpty()}日月盈昃，辰宿列张。",
-                            "${cssOverrides.paragraphIndent.orEmpty()}寒来暑往，秋收冬藏。",
-                        ).joinToString("\n"),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontSize = previewFontSize,
-                        lineHeight = previewLineHeight,
-                        color = previewTextColor,
-                        textAlign = previewTextAlign,
-                        modifier = Modifier.fillMaxWidth(),
-                        softWrap = true,
+                    // v2.3：段距要作用在「段落之间」，之前只在末尾加一个 Spacer，
+                    // 调段距时正文看起来毫无变化。拆成逐段 Text + 段间 Spacer。
+                    val previewParagraphs = listOf(
+                        "天地玄黄，宇宙洪荒。",
+                        "日月盈昃，辰宿列张。",
+                        "寒来暑往，秋收冬藏。",
                     )
-                    if (previewParagraphSpacing > 0.dp) Spacer(Modifier.height(previewParagraphSpacing))
+                    previewParagraphs.forEachIndexed { index, paragraph ->
+                        Text(
+                            text = cssOverrides.paragraphIndent.orEmpty() + paragraph,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontSize = previewFontSize,
+                            lineHeight = previewLineHeight,
+                            color = previewTextColor,
+                            textAlign = previewTextAlign,
+                            modifier = Modifier.fillMaxWidth(),
+                            softWrap = true,
+                        )
+                        if (index < previewParagraphs.lastIndex && previewParagraphSpacing > 0.dp) {
+                            Spacer(Modifier.height(previewParagraphSpacing))
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(32.dp))

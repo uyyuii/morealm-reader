@@ -139,6 +139,21 @@ fun ShelfScreen(
     var currentPage by rememberSaveable { mutableIntStateOf(0) }
     var showPageJumpDialog by remember { mutableStateOf(false) }
 
+    // v2.3：书架布局（封面大小 / 列数 / 行数，持久化）
+    val shelfCoverWidth by viewModel.shelfCoverWidth.collectAsStateWithLifecycle()
+    val shelfGridColumns by viewModel.shelfGridColumns.collectAsStateWithLifecycle()
+    val shelfGridRows by viewModel.shelfGridRows.collectAsStateWithLifecycle()
+    var showShelfLayoutDialog by remember { mutableStateOf(false) }
+    val effectiveColumns = if (shelfGridColumns > 0) shelfGridColumns else columns
+
+    // 行数 > 0 时启用分页，每页容量 = 行数 × 列数（与默读的网格几何一致）。
+    LaunchedEffect(shelfGridRows, effectiveColumns) {
+        if (shelfGridRows > 0) {
+            pageEnabled = true
+            pageSize = (shelfGridRows * effectiveColumns).coerceAtLeast(1)
+        }
+    }
+
     // 进入 / 返回文件夹时同步维护路径栈。进入子文件夹把当前压栈；返回弹出上一层。
     val enterFolder: (String) -> Unit = { id ->
         val parent = groupParents[id]
@@ -975,6 +990,22 @@ fun ShelfScreen(
                             }
                         }
                     }
+                    // v2.3：书架布局设置（封面大小 / 列数 / 行数）
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.035f))
+                            .size(30.dp)
+                            .clickable { showShelfLayoutDialog = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "书架布局设置",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -1094,7 +1125,7 @@ fun ShelfScreen(
             // Grid view
             LazyVerticalGrid(
                 state = shelfGridState,
-                columns = GridCells.Fixed(columns),
+                columns = GridCells.Fixed(effectiveColumns),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1122,6 +1153,7 @@ fun ShelfScreen(
                         onClick = { bookClick(book.id) },
                         onLongClick = { bookLongClick(book.id) },
                         selected = batchMode && book.id in selectedIds,
+                        coverWidthDp = shelfCoverWidth,
                     )
                 }
             }
@@ -1159,6 +1191,20 @@ fun ShelfScreen(
                 }
             }
         }
+    }
+
+    // v2.3：书架布局对话框。
+    if (showShelfLayoutDialog) {
+        ShelfLayoutDialog(
+            coverWidth = shelfCoverWidth,
+            gridColumns = shelfGridColumns,
+            gridRows = shelfGridRows,
+            autoColumns = columns,
+            onCoverWidthChange = { viewModel.setShelfCoverWidth(it) },
+            onColumnsChange = { viewModel.setShelfGridColumns(it) },
+            onRowsChange = { viewModel.setShelfGridRows(it) },
+            onDismiss = { showShelfLayoutDialog = false },
+        )
     }
 
     // v2.2：跳页对话框 —— 输入 / 选择目标页码直接跳转。
@@ -2360,6 +2406,70 @@ private fun ShelfPageJumpDialog(
                 },
                 enabled = target != null && target in 1..totalPages,
             ) { Text("跳转") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/**
+ * v2.3：书架布局设置 —— 封面宽度、列数、每页行数。
+ * 列数 0 / 封面宽度 0 表示按窗口自适应；行数 0 表示不分页，>0 时每页容量 = 行数 × 列数。
+ */
+@Composable
+private fun ShelfLayoutDialog(
+    coverWidth: Int,
+    gridColumns: Int,
+    gridRows: Int,
+    autoColumns: Int,
+    onCoverWidthChange: (Int) -> Unit,
+    onColumnsChange: (Int) -> Unit,
+    onRowsChange: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var coverDraft by remember(coverWidth) { mutableIntStateOf(coverWidth) }
+    var columnsDraft by remember(gridColumns) { mutableIntStateOf(gridColumns) }
+    var rowsDraft by remember(gridRows) { mutableIntStateOf(gridRows) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("书架布局") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("封面宽度：${if (coverDraft == 0) "自适应" else "$coverDraft dp"}",
+                    style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = coverDraft.toFloat(),
+                    onValueChange = { coverDraft = it.toInt() },
+                    valueRange = 0f..200f,
+                    steps = 19,
+                )
+                Text("列数：${if (columnsDraft == 0) "自动（$autoColumns）" else "$columnsDraft 列"}",
+                    style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = columnsDraft.toFloat(),
+                    onValueChange = { columnsDraft = it.toInt() },
+                    valueRange = 0f..8f,
+                    steps = 7,
+                )
+                Text("每页行数：${if (rowsDraft == 0) "不分页" else "$rowsDraft 行"}",
+                    style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = rowsDraft.toFloat(),
+                    onValueChange = { rowsDraft = it.toInt() },
+                    valueRange = 0f..8f,
+                    steps = 7,
+                )
+                Text("设为 0 表示使用自动值；行数大于 0 会自动开启分页。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onCoverWidthChange(coverDraft)
+                onColumnsChange(columnsDraft)
+                onRowsChange(rowsDraft)
+                onDismiss()
+            }) { Text("应用") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

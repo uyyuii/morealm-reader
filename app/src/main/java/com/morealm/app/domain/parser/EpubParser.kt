@@ -280,7 +280,9 @@ object EpubParser {
             )
             return null
         }
-        val cacheDir = File(context.cacheDir, "epub_covers/${uri.hashCode()}")
+        // v2.3：借鉴默读——封面写入 filesDir（应用私有持久目录），不再写 cacheDir。
+        // 系统「清理缓存」只删 cacheDir，之前导入提取的封面会永久丢失且不会重建。
+        val cacheDir = File(context.filesDir, "covers/imported/epub/${uri.hashCode()}")
         val file = File(cacheDir, "cover.jpg")
         // 不做 file.exists 短路复用：封面提取逻辑会迭代（如 svg 封面识别 / 路径规范化修复），
         // 重新导入时应按当前逻辑重新提取覆盖，否则旧错图缓存（如误抓的封底 back.jpg）永不更新

@@ -1,10 +1,10 @@
 {
   "_comment": "MoRealm 更新检查 manifest（fork: uyyuii/morealm-reader）。每次发版需要更新本文件并 commit 到 main；tag 需与 app/build.gradle.kts 的 versionName 一致。",
-  "latestVersion": "2.2",
-  "tagName": "v2.2",
-  "title": "MoRealm 2.2 (fork)",
-  "body": "书架分组分页与跳页、文件夹逐层浏览；竖排 EPUB 保留原书样式、MOBI 目录与段落修复、TXT 换章加载更快；本地书 WebDAV 进度同步、书源交互登录与验证码、加密封面加载修复；应用回收后恢复上次标签页。",
-  "githubUrl": "https://github.com/uyyuii/morealm-reader/releases/tag/v2.2",
+  "latestVersion": "2.3",
+  "tagName": "v2.3",
+  "title": "MoRealm 2.3 (fork)",
+  "body": "修复页码离右下角过远与行距段距预览不变化；页脚信息支持电池/时间/页码/百分比/剩余页数多选与六个位置；书架卡片显示进度百分比；封面大小与行列数可配置且不再因清缓存丢失；阅读统计新增每本书时长与周月年视图，删书后记录保留。",
+  "githubUrl": "https://github.com/uyyuii/morealm-reader/releases/tag/v2.3",
   "isPrerelease": false,
   "publishedAt": "2026-11-29"
 }

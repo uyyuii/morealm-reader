@@ -336,7 +336,8 @@ object MobiParser {
      */
     private fun writeCoverFile(context: Context, uri: Uri, bytes: ByteArray, ext: String? = null): String? {
         return try {
-            val cacheDir = java.io.File(context.cacheDir, "mobi_covers/${uri.hashCode()}")
+            // v2.3：持久化到 filesDir，避免系统清缓存后封面丢失。
+            val cacheDir = java.io.File(context.filesDir, "covers/imported/mobi/${uri.hashCode()}")
             cacheDir.mkdirs()
             val resolvedExt = ext ?: detectImageExt(bytes)
             // 先清理同目录下旧扩展名的 cover.* 避免残留

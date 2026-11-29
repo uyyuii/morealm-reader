@@ -1177,6 +1177,7 @@ fun ScrollCanvasReaderHost(
                 currentTime = currentTime,
                 textColor = infoBar.textColor,
                 scrollPercentOverride = scrollPercent,
+                bookPercent = infoBar.bookPercent.takeIf { it >= 0f },
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
@@ -1213,6 +1214,7 @@ fun ScrollCanvasReaderHost(
                 currentTime = currentTime,
                 textColor = infoBar.textColor,
                 scrollPercentOverride = scrollPercent,
+                bookPercent = infoBar.bookPercent.takeIf { it >= 0f },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()

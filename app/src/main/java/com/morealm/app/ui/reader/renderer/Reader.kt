@@ -2572,6 +2572,8 @@ internal fun ReaderInfoBar(
      * 或 pageIndex/pageCount 推导）。仅滚动 V2 Host 传非 null，其他模式留空。
      */
     scrollPercentOverride: Float? = null,
+    /** v2.3：全书进度百分比 0..100；null = 不可用（"book_percent" token）。 */
+    bookPercent: Float? = null,
     modifier: Modifier = Modifier,
 ) {
     // If all slots are "none", don't render anything
@@ -2600,6 +2602,7 @@ internal fun ReaderInfoBar(
                 tipColor = tipColor,
                 tipStyle = tipStyle,
                 scrollPercentOverride = scrollPercentOverride,
+                bookPercent = bookPercent,
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
@@ -2622,6 +2625,7 @@ internal fun ReaderInfoBar(
                 tipColor = tipColor,
                 tipStyle = tipStyle,
                 scrollPercentOverride = scrollPercentOverride,
+                bookPercent = bookPercent,
             )
         }
         if (slotRight != "none" && (slotLeft != "none" || slotCenter != "none")) {
@@ -2643,6 +2647,7 @@ internal fun ReaderInfoBar(
                 tipColor = tipColor,
                 tipStyle = tipStyle,
                 scrollPercentOverride = scrollPercentOverride,
+                bookPercent = bookPercent,
             )
         }
     }
@@ -2771,8 +2776,38 @@ internal fun InfoSlotContent(
     tipStyle: TextStyle,
     /** V2 滚动模式像素级实时百分比 0..100；非 null 时优先用它，详见 [ReaderInfoBar]。 */
     scrollPercentOverride: Float? = null,
+    /** v2.3：全书进度百分比 0..100；null = 不可用。 */
+    bookPercent: Float? = null,
     modifier: Modifier = Modifier,
 ) {
+    // v2.3：多内容槽——把 "a|b|c" 拆开逐项渲染，用 4dp 间隔；单项仍是原逻辑。
+    if (slot.contains('|')) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = modifier,
+        ) {
+            slot.split('|').map { it.trim() }.filter { it.isNotBlank() && it != "none" }.forEach { token ->
+                InfoSlotContent(
+                    slot = token,
+                    chapterTitle = chapterTitle,
+                    pageIndex = pageIndex,
+                    pageCount = pageCount,
+                    currentPage = currentPage,
+                    chapterIndex = chapterIndex,
+                    chaptersSize = chaptersSize,
+                    batteryLevel = batteryLevel,
+                    batteryCharging = batteryCharging,
+                    currentTime = currentTime,
+                    tipColor = tipColor,
+                    tipStyle = tipStyle,
+                    scrollPercentOverride = scrollPercentOverride,
+                    bookPercent = bookPercent,
+                )
+            }
+        }
+        return
+    }
     when (slot) {
         "chapter" -> Text(
             chapterTitle,
@@ -2834,6 +2869,15 @@ internal fun InfoSlotContent(
                 Text("${chapterIndex + 1}/$chaptersSize", style = tipStyle, modifier = modifier)
             }
         }
+        // ── v2.3 新增 token ──
+        "book_percent" -> if (bookPercent != null) {
+            Text("%.1f%%".format(bookPercent), style = tipStyle, modifier = modifier)
+        }
+        "remaining" -> Text(
+            "剩 ${(pageCount - pageIndex - 1).coerceAtLeast(0)} 页",
+            style = tipStyle,
+            modifier = modifier,
+        )
     }
 }
 
