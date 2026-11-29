@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -17,14 +18,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavType
@@ -34,14 +39,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.morealm.app.ui.detail.BookDetailScreen
+import com.morealm.app.domain.entity.BuiltinThemes
+import com.morealm.app.ui.discover.DiscoverScreen
+import com.morealm.app.ui.home.HomeScreen
+import com.morealm.app.ui.library.LibraryScreen
 import com.morealm.app.ui.listen.ListenScreen
 import com.morealm.app.ui.profile.AboutScreen
 import com.morealm.app.ui.profile.AppearanceScreen
 import com.morealm.app.ui.profile.BackupExportScreen
 import com.morealm.app.ui.profile.BackupImportScreen
-import com.morealm.app.ui.profile.ChangelogScreen
-import com.morealm.app.ui.profile.ContributorsScreen
-import com.morealm.app.ui.profile.DonateScreen
 import com.morealm.app.ui.profile.ProfileScreen
 import com.morealm.app.ui.profile.RemoteBookScreen
 import com.morealm.app.ui.profile.ReplaceRuleScreen
@@ -52,11 +58,13 @@ import com.morealm.app.ui.search.SearchScreen
 import com.morealm.app.ui.settings.AppLogScreen
 import com.morealm.app.ui.cache.CacheBookScreen
 import com.morealm.app.ui.settings.ReadingSettingsScreen
+import com.morealm.app.ui.settings.RuleColorScreen
 import com.morealm.app.ui.shelf.ShelfScreen
 import com.morealm.app.ui.source.BookSourceManageScreen
 import com.morealm.app.ui.theme.LocalMoRealmColors
 import com.morealm.app.presentation.theme.ThemeViewModel
 import com.morealm.app.ui.common.GlobalBackgroundScaffold
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,11 +72,26 @@ fun MoRealmNavHost(
     windowSizeClass: WindowSizeClass,
     themeViewModel: ThemeViewModel,
     continueReadingRequest: Int = 0,
+    pendingOpenBookId: String? = null,
+    onPendingOpenConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val moColors = LocalMoRealmColors.current
+
+    // FeatureEntry 注册表：feature 自声明路由，壳层遍历挂载（见 FeatureEntry.kt）
+    val appContext = LocalContext.current.applicationContext
+    val featureEntries = remember {
+        EntryPointAccessors.fromApplication(appContext, FeatureEntriesEntryPoint::class.java)
+            .featureEntries()
+    }
+    val featureNav = remember(navController) {
+        object : FeatureNav {
+            override fun navigate(route: String) { navController.safeNavigate(route) }
+            override fun back() { navController.safePopBackStack() }
+        }
+    }
 
     // Global one-shot toast collector for backup import/export results.
     // Lives at NavHost top-level so it stays subscribed regardless of which
@@ -87,14 +110,27 @@ fun MoRealmNavHost(
         }
     }
 
+    // 外部「打开方式」用 MoRealm 打开文件：FileOpenActivity 导入完跳回 MainActivity 带 bookId，
+    // MainActivity 置 pendingOpenBookId → 这里消费一次 → 导航到阅读器（去重命中已有书也走此路径）。
+    LaunchedEffect(pendingOpenBookId) {
+        val id = pendingOpenBookId ?: return@LaunchedEffect
+        // 外部「打开方式」属于顶层 deep-link：先清掉旧 reader，再只压入最新一本。
+        // 否则用户连续从文件管理器导入 A/B/C 后，会依次退回 B/A 阅读页。
+        navController.navigateToReader(id) {
+            launchSingleTop = true
+            popUpTo("main_tabs") { inclusive = false }
+        }
+        onPendingOpenConsumed()
+    }
+
     val isFullscreen = currentDestination?.route?.let { route ->
-        route.startsWith("reader") || route == "webdav" || route == "about" || route == "changelog" || route == "contributors" || route == "source_manage" || route == "reading_settings" || route == "font_manager" || route == "bookmarks" || route == "replace_rules" || route == "auto_group_rules" || route == "app_log" || route == "cache_book" || route == "donate" || route == "remote_books" || route == "backup_export" || route == "backup_import" || route == "legado_import" || route == "appearance" || route.startsWith("theme_editor")
+        route.startsWith("reader") || route == "search" || route == "webdav" || route == "about" || route == "changelog" || route == "contributors" || route == "source_manage" || route == "reading_settings" || route == "rule_color" || route == "font_manager" || route == "bookmarks" || route == "replace_rules" || route == "auto_group_rules" || route == "app_log" || route == "cache_book" || route == "donate" || route == "remote_books" || route == "backup_export" || route == "backup_import" || route == "legado_import" || route == "appearance" || route.startsWith("theme_editor")
     } ?: false
 
     // Track whether we're on a main tab (pager) or a detail screen
     val isOnMainTab = currentDestination?.route == "main_tabs" || currentDestination == null
 
-    val tabs = BottomTab.entries
+    val tabs = BottomTab.visible
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var targetTab by remember { mutableStateOf<Int?>(null) }
@@ -149,7 +185,7 @@ fun MoRealmNavHost(
                 val onBookClick = remember { { bookId: String -> navController.navigateToReader(bookId) } }
                 val onBookLongClick = remember { { bookId: String -> navController.navigateToDetail(bookId) } }
                 // Smart router: WEB books go to the detail page so the user can confirm
-                // before reading (Legado-parity); local files open straight in the reader.
+                // before reading (参照实现对齐); local files open straight in the reader.
                 val onBookOpen = remember {
                     { book: com.morealm.app.domain.entity.Book ->
                         if (book.format == com.morealm.app.domain.entity.BookFormat.WEB) {
@@ -159,26 +195,49 @@ fun MoRealmNavHost(
                         }
                     }
                 }
-                val onSearchTab = remember(switchTab) { { switchTab(1) } }
                 val onToggleDayNight = remember(themeViewModel) { { themeViewModel.toggleDayNight() } }
-                val onNavWebDav = remember { { navController.safeNavigate("webdav") } }
-                val onNavAbout = remember { { navController.safeNavigate("about") } }
-                val onNavAppearance = remember { { navController.safeNavigate("appearance") } }
-                val onNavSourceManage = remember { { navController.safeNavigate("source_manage") } }
-                val onNavReadingSettings = remember { { navController.safeNavigate("reading_settings") } }
-                val onNavSearchSettings = remember { { navController.safeNavigate("search_settings") } }
-                val onNavReplaceRules = remember { { navController.safeNavigate("replace_rules") } }
-                val onNavAutoGroupRules = remember { { navController.safeNavigate("auto_group_rules") } }
-                val onNavAppLog = remember { { navController.safeNavigate("app_log") } }
-                val onNavCacheBook = remember { { navController.safeNavigate("cache_book") } }
-                val onNavThemeEditor = remember { { navController.safeNavigate("theme_editor") } }
-                val onNavDonate = remember { { navController.safeNavigate("donate") } }
-                val onNavBackupExport = remember { { navController.safeNavigate("backup_export") } }
-                val onNavBackupImport = remember { { navController.safeNavigate("backup_import") } }
-                val onNavLegadoImport = remember { { navController.safeNavigate("legado_import") } }
-                val onNavBookmarks = remember { { navController.safeNavigate("bookmarks") } }
-                val onNavHttpTtsManage = remember { { navController.safeNavigate("http_tts_manage") } }
-                val onSearchBack = remember(switchTab) { { switchTab(0) } }
+                val selectedTabState = rememberUpdatedState(selectedTab)
+                val navigateFromTab = remember(navController) {
+                    { sourceTab: BottomTab, route: String ->
+                        val sourceIndex = tabs.indexOf(sourceTab)
+                        val currentRoute = navController.currentDestination?.route
+                        if (canNavigateFromMainTab(selectedTabState.value, sourceIndex, currentRoute)) {
+                            navController.safeNavigate(route)
+                        } else {
+                            com.morealm.app.core.log.AppLog.warn(
+                                "Nav",
+                                "blocked hidden-tab navigation source=$sourceTab" +
+                                    " selected=${selectedTabState.value} currentRoute=$currentRoute target=$route",
+                            )
+                        }
+                    }
+                }
+                val onNavWebDav = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "webdav") } }
+                val onNavAbout = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "about") } }
+                val onNavAppearance = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "appearance") } }
+                val onNavSourceManage = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "source_manage") } }
+                val onNavReadingSettings = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "reading_settings") } }
+                val onNavSearchSettings = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "search_settings") } }
+                val onNavReplaceRules = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "replace_rules") } }
+                val onProfileAutoGroupRules = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "auto_group_rules") } }
+                val onShelfAutoGroupRules = remember(navigateFromTab) { { navigateFromTab(BottomTab.Shelf, "auto_group_rules") } }
+                val onNavAppLog = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "app_log") } }
+                val onNavCacheBook = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "cache_book") } }
+                val onNavThemeEditor = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "theme_editor") } }
+                val onNavDonate = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "donate") } }
+                val onNavBackupExport = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "backup_export") } }
+                val onNavBackupImport = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "backup_import") } }
+                val onNavLegacyImport = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "legado_import") } }
+                val onNavBookmarks = remember(navigateFromTab) { { navigateFromTab(BottomTab.Profile, "bookmarks") } }
+                val onNavHttpTtsManage = remember(navigateFromTab) { { navigateFromTab(BottomTab.Listen, "http_tts_manage") } }
+                val onHomeReadingSettings = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "reading_settings") } }
+                val onHomeBookmarks = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "bookmarks") } }
+                val onHomeCacheBook = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "cache_book") } }
+                val onHomeReplaceRules = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "replace_rules") } }
+                val onHomeAppearance = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "appearance") } }
+                val onHomeAppLog = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "app_log") } }
+                val onHomeSearch = remember(navigateFromTab) { { navigateFromTab(BottomTab.Home, "search") } }
+                val onShelfSearch = remember(navigateFromTab) { { navigateFromTab(BottomTab.Shelf, "search") } }
 
                 var dragAmount by remember { mutableFloatStateOf(0f) }
                 GlobalBackgroundScaffold {
@@ -249,20 +308,37 @@ fun MoRealmNavHost(
                             // IllegalStateException 并把 Compose 渲染管线打断，遗留 layer/绘制残影
                             // 在状态栏下方（即用户看到的橘色矩形 / 弧形）。
                             //
-                            // 改为：始终 fillMaxSize，用 graphicsLayer.alpha 控制可见性。zIndex 保证
-                            // selectedTab 在最上层接事件；不可见 tab 平铺在底但 alpha=0 看不见也不
-                            // 受 size 切换影响。代价：cached tab 总参与 layout，但本来 cachedTabs 就
-                            // 持久缓存，多一次 measure 可以接受。
+                            // 始终 fillMaxSize + alpha 保留 cached tab 的布局状态；但 alpha/zIndex
+                            // 都不会自动禁止 Compose 命中测试。必须给每个全屏 tab 建独立输入边界，
+                            // 否则当前书架空白处会穿透到下面 alpha=0 的「我的」设置项。
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(if (page == selectedTab) 1f else 0f)
+                                    .mainTabInputBoundary(active = page == selectedTab)
                                     .graphicsLayer {
                                         alpha = if (visible) 1f else 0f
                                         translationX = if (visible) offsetX else 0f
                                     }
                             ) {
                                 when (tab) {
+                        BottomTab.Home -> {
+                            val activeTheme by themeViewModel.activeTheme.collectAsStateWithLifecycle()
+                            HomeScreen(
+                                onBookClick = { bookId ->
+                                    navController.navigateToReader(bookId)
+                                },
+                                onNavigateSearch = onHomeSearch,
+                                onNavigateReadingSettings = onHomeReadingSettings,
+                                onNavigateBookmarks = onHomeBookmarks,
+                                onNavigateCacheBook = onHomeCacheBook,
+                                onNavigateReplaceRules = onHomeReplaceRules,
+                                onNavigateAppearance = onHomeAppearance,
+                                onNavigateAppLog = onHomeAppLog,
+                                isEinkTheme = activeTheme?.id == BuiltinThemes.eink.id,
+                                continueReadingRequest = continueReadingRequest,
+                            )
+                        }
                         BottomTab.Shelf -> {
                             // Read theme state inside ShelfScreen's scope so changes
                             // only recompose this branch, not the entire Pager
@@ -272,17 +348,28 @@ fun MoRealmNavHost(
                                 onBookClick = onBookClick,
                                 onBookLongClick = onBookLongClick,
                                 onBookOpen = onBookOpen,
-                                onSearch = onSearchTab,
+                                onSearch = onShelfSearch,
                                 onToggleDayNight = onToggleDayNight,
                                 isNightTheme = isNight,
                                 columns = columns,
-                                continueReadingRequest = continueReadingRequest,
-                                onNavigateAutoGroupRules = onNavAutoGroupRules,
+                                // 续读请求已由首页 tab 承接（Home 是默认组合页），书架不再消费
+                                continueReadingRequest = 0,
+                                onNavigateAutoGroupRules = onShelfAutoGroupRules,
+                                showContinueReading = false,
                             )
                         }
-                        BottomTab.Discover -> SearchScreen(
-                            onBack = onSearchBack,
-                            onNavigateReader = { bookId ->
+                        BottomTab.Discover -> DiscoverScreen(
+                            onNavigateDetail = { bookId -> navController.navigateToDetail(bookId) },
+                            onOpenExplore = { sourceUrl, title, exploreUrl ->
+                                navController.safeNavigate(
+                                    "explore_show?sourceUrl=${Uri.encode(sourceUrl)}" +
+                                        "&title=${Uri.encode(title)}" +
+                                        "&exploreUrl=${Uri.encode(exploreUrl)}"
+                                )
+                            },
+                        )
+                        BottomTab.Library -> LibraryScreen(
+                            onBookClick = { bookId ->
                                 navController.navigateToReader(bookId)
                             },
                         )
@@ -290,6 +377,7 @@ fun MoRealmNavHost(
                             onNavigateHttpTtsManage = onNavHttpTtsManage,
                         )
                         BottomTab.Profile -> ProfileScreen(
+                            onOpenReadBook = { navController.navigateToReader(it) },
                             themeViewModel = themeViewModel,
                             onNavigateWebDav = onNavWebDav,
                             onNavigateAbout = onNavAbout,
@@ -297,14 +385,14 @@ fun MoRealmNavHost(
                             onNavigateReadingSettings = onNavReadingSettings,
                             onNavigateSearchSettings = onNavSearchSettings,
                             onNavigateReplaceRules = onNavReplaceRules,
-                            onNavigateAutoGroupRules = onNavAutoGroupRules,
+                            onNavigateAutoGroupRules = onProfileAutoGroupRules,
                             onNavigateAppLog = onNavAppLog,
                             onNavigateCacheBook = onNavCacheBook,
                             onNavigateThemeEditor = onNavThemeEditor,
                             onNavigateDonate = onNavDonate,
                             onNavigateBackupExport = onNavBackupExport,
                             onNavigateBackupImport = onNavBackupImport,
-                            onNavigateLegadoImport = onNavLegadoImport,
+                            onNavigateLegacyImport = onNavLegacyImport,
                             onNavigateBookmarks = onNavBookmarks,
                             onNavigateAppearance = onNavAppearance,
                         )
@@ -314,6 +402,38 @@ fun MoRealmNavHost(
                     }
                 }
                 } // GlobalBackgroundScaffold
+            }
+
+            composable(
+                route = "explore_show?sourceUrl={sourceUrl}&title={title}&exploreUrl={exploreUrl}",
+                arguments = listOf(
+                    navArgument("sourceUrl") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("title") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("exploreUrl") { type = NavType.StringType; defaultValue = "" },
+                ),
+            ) {
+                com.morealm.app.ui.discover.ExploreShowScreen(
+                    onBack = { navController.safePopBackStack() },
+                    onNavigateDetail = { bookId -> navController.navigateToDetail(bookId) },
+                )
+            }
+
+            composable(
+                route = "search?query={query}",
+                arguments = listOf(
+                    navArgument("query") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                SearchScreen(
+                    initialQuery = entry.arguments?.getString("query").orEmpty(),
+                    onBack = { navController.safePopBackStack() },
+                    onNavigateReader = { bookId -> navController.navigateToReader(bookId) },
+                    onNavigateDetail = { bookId -> navController.navigateToDetail(bookId) },
+                )
             }
 
             composable("webdav") {
@@ -339,18 +459,6 @@ fun MoRealmNavHost(
                 AppearanceScreen(onBack = { navController.safePopBackStack() })
             }
 
-            composable("changelog") {
-                ChangelogScreen(onBack = { navController.safePopBackStack() })
-            }
-
-            composable("contributors") {
-                ContributorsScreen(onBack = { navController.safePopBackStack() })
-            }
-
-            composable("donate") {
-                DonateScreen(onBack = { navController.safePopBackStack() })
-            }
-
             composable("backup_export") {
                 BackupExportScreen(onBack = { navController.safePopBackStack() })
             }
@@ -360,7 +468,7 @@ fun MoRealmNavHost(
             }
 
             composable("legado_import") {
-                com.morealm.app.ui.profile.LegadoImportScreen(
+                com.morealm.app.ui.profile.LegacyImportScreen(
                     onBack = { navController.safePopBackStack() },
                 )
             }
@@ -373,7 +481,15 @@ fun MoRealmNavHost(
             }
 
             composable("reading_settings") {
-                ReadingSettingsScreen(onBack = { navController.safePopBackStack() })
+                ReadingSettingsScreen(
+                    onBack = { navController.safePopBackStack() },
+                    onNavigateRuleColor = { navController.safeNavigate("rule_color") },
+                    onNavigateThemeEditor = { navController.safeNavigate("theme_editor") },
+                )
+            }
+
+            composable("rule_color") {
+                RuleColorScreen(onBack = { navController.safePopBackStack() })
             }
 
             composable("search_settings") {
@@ -439,11 +555,26 @@ fun MoRealmNavHost(
                 )
             }
 
-            composable("theme_editor") {
+            composable(
+                route = "theme_editor?editId={editId}",
+                arguments = listOf(
+                    navArgument("editId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
                 ThemeEditorScreen(
                     themeViewModel = themeViewModel,
                     onBack = { navController.safePopBackStack() },
+                    editThemeId = entry.arguments?.getString("editId"),
                 )
+            }
+
+            // ── FeatureEntry 注册表挂载的路由（changelog / contributors / donate …）──
+            featureEntries.forEach { entry ->
+                with(entry) { register(featureNav) }
             }
 
             composable(
@@ -529,6 +660,11 @@ fun MoRealmNavHost(
                                 onNavigateToFontManager = {
                                     navController.safeNavigate("font_manager")
                                 },
+                                onNavigateToThemeEditor = { themeId ->
+                                    navController.safeNavigate(
+                                        "theme_editor?editId=${Uri.encode(themeId)}",
+                                    )
+                                },
                                 themeViewModel = themeViewModel,
                             )
                         }
@@ -566,7 +702,7 @@ fun MoRealmNavHost(
         }
         // Floating pill navigation — overlays content, not in Scaffold.bottomBar
         if (!isFullscreen && isOnMainTab) {
-            // 长按"书架" tab 弹分组菜单（Legado-MD3 复刻）。
+            // 长按"书架" tab 弹分组菜单（参照实现-MD3 复刻）。
             //
             // 拿 ShelfViewModel 走 main_tabs 的 backstack entry —— 这样和 ShelfScreen
             // 内部 hiltViewModel() 是同一个 store / 同一份 instance，emit 的
@@ -638,6 +774,7 @@ fun MoRealmNavHost(
             hostState = globalSnackbarHost,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = 96.dp),
         )
         } // Box
@@ -645,9 +782,37 @@ fun MoRealmNavHost(
 }
 
 /**
+ * 为叠放缓存的主 Tab 隔离触摸、键盘焦点和无障碍语义。
+ *
+ * active 页的全屏 pointer node 只参与命中、不消费事件，因此子控件点击和外层横滑仍正常；
+ * inactive 页在 Initial pass 消费所有变化，作为 zIndex/命中实现差异下的第二道防线。
+ */
+private fun Modifier.mainTabInputBoundary(active: Boolean): Modifier =
+    this
+        .focusProperties { canFocus = active }
+        .pointerInput(active) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (!active) {
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+        }
+        .then(if (active) Modifier else Modifier.clearAndSetSemantics { })
+
+/** 导航层最终防线：只有当前 main_tabs 路由上的激活 Tab 能发起自己的子页导航。 */
+internal fun canNavigateFromMainTab(
+    selectedTab: Int,
+    sourceTab: Int,
+    currentRoute: String?,
+): Boolean = selectedTab == sourceTab && currentRoute == "main_tabs"
+
+/**
  * 走 reader/detail 路由前必须 Uri.encode bookId。
  *
- * Legado 搬家来的 Book.id 直接是完整 URL（如 https://m.qingrenyouxi.com/111/111173/）；
+ * 参照实现搬家来的 Book.id 直接是完整 URL（如 https://m.qingrenyouxi.com/111/111173/）；
  * Navigation Compose 用 path 段匹配路由，未编码的 `/`、`?`、`,`、`{` 会让
  * `reader/{bookId}` 匹配失败并抛 IllegalArgumentException。统一在拼路由这一步
  * 编码；composable 接收侧 entry.arguments?.getString("bookId") 自带 URL 解码。

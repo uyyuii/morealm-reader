@@ -19,6 +19,7 @@
         android:allowBackup="true"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
+        android:localeConfig="@xml/locales_config"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
@@ -41,15 +42,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Handle file open intents -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-                <data android:mimeType="application/epub+zip" />
-                <data android:mimeType="application/pdf" />
-                <data android:mimeType="application/x-mobipocket-ebook" />
-            </intent-filter>
+            <!-- 文件打开走独立透明 FileOpenActivity（见下方），此处不再声明 VIEW filter。 -->
             <!-- Continue reading shortcut -->
             <intent-filter>
                 <action android:name="com.morealm.app.CONTINUE_READING" />
@@ -58,6 +51,53 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!--
+            外部「打开方式」文件入口（透明）。系统/文件管理器/MT/网盘/QQ/微信用 MoRealm 打开书籍
+            文件时 VIEW intent 落到这里：复制入私有存储 + 静默入库 → 跳 MainActivity 打开阅读器。
+            双 intent-filter：Filter1 = 来源已知 mimeType（含 octet-stream 兜底微信/QQ 的 content://）；
+            Filter2 = */* + pathPattern 按扩展名（文件管理器 file:// 无 mimeType 时）。两者互补覆盖各来源。
+        -->
+        <activity
+            android:name=".ui.navigation.FileOpenActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.MoRealm.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/x-mobipocket-ebook" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="*" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.txt" />
+                <data android:pathPattern=".*\\.TXT" />
+                <data android:pathPattern=".*\\.epub" />
+                <data android:pathPattern=".*\\.EPUB" />
+                <data android:pathPattern=".*\\.pdf" />
+                <data android:pathPattern=".*\\.PDF" />
+                <data android:pathPattern=".*\\.mobi" />
+                <data android:pathPattern=".*\\.MOBI" />
+                <data android:pathPattern=".*\\.azw" />
+                <data android:pathPattern=".*\\.azw3" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.umd" />
+            </intent-filter>
         </activity>
 
         <!--
@@ -100,6 +140,16 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!--
+            SAF 批量导入前台服务 — v1.6 修复"6000 本一次性导入书架为空"。
+            前台化保证导入 10-20 分钟内不被 OEM / 系统 OOM 杀掉；通知栏可见 progress。
+            详见 service/ImportService.kt KDoc。
+        -->
+        <service
+            android:name=".service.ImportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -139,7 +189,7 @@
       意图。否则 `TextToSpeech(ctx, listener)` 构造时找不到任何可绑服务，OnInitListener
       立即收到 status=ERROR(-1)，引擎列表 `tts.engines` 也是空 —— 表现为 "系统未识别到
       可用的 TTS 引擎"，无论用户装了什么 TTS APK 都看不见。
-      参考：Legado app/src/main/AndroidManifest.xml 同样的写法。
+      参考：Legacy app/src/main/AndroidManifest.xml 同样的写法。
     -->
     <queries>
         <intent>

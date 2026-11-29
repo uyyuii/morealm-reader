@@ -1,26 +1,17 @@
-/*
- * Decompiled with CFR 0.152.
- */
 package com.script
 
-import com.script.ScriptContext.Companion.ENGINE_SCOPE
-import com.script.ScriptContext.Companion.GLOBAL_SCOPE
 import org.mozilla.javascript.Scriptable
 import kotlin.coroutines.CoroutineContext
 
 abstract class CompiledScript {
-
     abstract fun getEngine(): ScriptEngine
 
     @Throws(ScriptException::class)
-    fun eval(context: ScriptContext): Any? {
-        return eval(getEngine().getRuntimeScope(context))
-    }
+    fun eval(context: ScriptContext): Any? =
+        eval(getEngine().getRuntimeScope(context), null)
 
     @Throws(ScriptException::class)
-    fun eval(scope: Scriptable): Any? {
-        return eval(scope, null)
-    }
+    fun eval(scope: Scriptable): Any? = eval(scope, null)
 
     @Throws(ScriptException::class)
     abstract fun eval(scope: Scriptable, coroutineContext: CoroutineContext?): Any?
@@ -29,22 +20,12 @@ abstract class CompiledScript {
     abstract suspend fun evalSuspend(scope: Scriptable): Any?
 
     @Throws(ScriptException::class)
-    fun eval(bindings: Bindings?): Any? {
-        var ctxt = getEngine().context
-        if (bindings != null) {
-            val tempContext = SimpleScriptContext()
-            tempContext.setBindings(bindings, ENGINE_SCOPE)
-            tempContext.setBindings(ctxt.getBindings(GLOBAL_SCOPE), GLOBAL_SCOPE)
-            tempContext.writer = ctxt.writer
-            tempContext.reader = ctxt.reader
-            tempContext.errorWriter = ctxt.errorWriter
-            ctxt = tempContext
-        }
-        return this.eval(ctxt)
+    fun eval(bindings: Bindings?): Any? = if (bindings == null) {
+        eval()
+    } else {
+        eval(getEngine().getScriptContext(bindings))
     }
 
     @Throws(ScriptException::class)
-    fun eval(): Any? {
-        return this.eval(getEngine().context)
-    }
+    fun eval(): Any? = eval(getEngine().context)
 }

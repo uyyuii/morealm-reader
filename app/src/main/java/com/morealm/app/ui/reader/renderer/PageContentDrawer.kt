@@ -276,6 +276,7 @@ fun PageCanvas(
                 highlights = effectiveHighlights,
                 textColorSpans = textColorSpans,
                 underlines = underlines,
+                readerBgArgb = theme.bgArgb,
             )
         } else {
             // No overlay — use CanvasRecorder: record once, replay on subsequent frames
@@ -293,6 +294,7 @@ fun PageCanvas(
                     hasBookmark = hasBookmark,
                     bmColorArgb = bmColorArgb,
                     canvasWidth = size.width,
+                    readerBgArgb = theme.bgArgb,
                 )
             }
         }
@@ -316,6 +318,7 @@ private fun drawBlockStyleDecoration(
     line: TextLine,
     lineTop: Float,
     lineBottom: Float,
+    readerBgArgb: Int = 0xFFFFFFFF.toInt(),
 ) {
     val bs = line.blockStyle
     if (bs === BlockStyle.EMPTY) return
@@ -342,7 +345,7 @@ private fun drawBlockStyleDecoration(
     // 1. 背景填充
     bs.backgroundColor?.let { bgArgb ->
         paint.style = Paint.Style.FILL
-        paint.color = bgArgb
+        paint.color = adaptDecorationBgForReaderBg(bgArgb, readerBgArgb)
         paint.strokeWidth = 0f
         paint.pathEffect = null
         canvas.drawRoundRect(rectLeft, rectTop, rectRight, rectBottom, r, r, paint)
@@ -475,6 +478,8 @@ fun drawPageContent(
      * 完全独立 —— 同一段文字可以同时是「背景 + 字色 + 下划线」三层叠加。
      */
     underlines: List<HighlightSpan> = emptyList(),
+    /** 阅读器纯色背景 argb；用于夜间 EPUB 装饰底色自适应（暗底不闪眼）。 */
+    readerBgArgb: Int = 0xFFFFFFFF.toInt(),
 ) {
     val highlightPaint = sharedHighlightPaint
     val spacingPaint = sharedSpacingPaint
@@ -498,7 +503,7 @@ fun drawPageContent(
         // 多行 paragraph 的情况下每条 line 独立画自己的盒子 —— Phase 3 视觉简化，
         // Phase 3.5+ 可改按整段统一画一个大盒。
         // 必须最先画（在文字、高亮、下划线之前），否则会覆盖到上面。
-        drawBlockStyleDecoration(canvas, line, lineTop, lineBottom)
+        drawBlockStyleDecoration(canvas, line, lineTop, lineBottom, readerBgArgb)
 
         // 1. Search result highlights
         for (col in line.columns) {
@@ -518,8 +523,8 @@ fun drawPageContent(
         if (highlights.isNotEmpty()) {
             val lineStart = line.chapterPosition
             val lineCharCount = line.charSize
-            // line.chapterPosition advances by `+1` past paragraph end (see
-            // ChapterProvider.kt:538 — accounts for the implicit '\n' of a
+            // line.chapterPosition advances by `+1` past paragraph end (the
+            // chapter-layout provider accounts for the implicit '\n' of a
             // paragraph break). For overlap detection we use the visible
             // character span only.
             val lineEnd = lineStart + lineCharCount
@@ -738,7 +743,6 @@ internal fun drawPageContentVertical(
     @Suppress("UNUSED_PARAMETER") canvasWidth: Float = 0f,
 ) {
     val highlightPaint = sharedHighlightPaint
-    val paddingTop = page.paddingTop
 
     // 共享 paint 实例 —— 给三个 paint 都临时打开 vert 特性，画完恢复，避免影响
     // 其他横排路径或后续帧。
@@ -764,18 +768,26 @@ internal fun drawPageContentVertical(
                     // 字符画在列中心 X。Y 用 col.start + paint.textSize（baseline 偏移近似）。
                     // paint.textSize 对应 ascent 区域，把字符 baseline 落在 col.start + textSize
                     // 大致让字符上半在 col.start 之上、下半在之下，符合视觉重心。
-                    val charWidth = paint.measureText(col.charData)
+                    val displayGlyph = verticalPresentationGlyph(col.charData)
+                    val charWidth = paint.measureText(displayGlyph)
                     val charX = centerX - charWidth / 2f
-                    val charY = paddingTop + col.start + paint.textSize
+                    val cellCenterY = (col.start + col.end) / 2f
+                    val metrics = paint.fontMetrics
+                    val charY = cellCenterY - (metrics.ascent + metrics.descent) / 2f
                     if (col is TextColumn && col.rotate90) {
                         // Fallback：layout 显式要求物理旋转（tate-chu-yoko 长串等）。
                         canvas.save()
-                        canvas.translate(centerX, charY - paint.textSize / 2f)
+                        canvas.translate(centerX, cellCenterY)
                         canvas.rotate(90f)
-                        canvas.drawText(col.charData, -charWidth / 2f, paint.textSize / 2f, paint)
+                        canvas.drawText(
+                            displayGlyph,
+                            -charWidth / 2f,
+                            -(metrics.ascent + metrics.descent) / 2f,
+                            paint,
+                        )
                         canvas.restore()
                     } else {
-                        canvas.drawText(col.charData, charX, charY, paint)
+                        canvas.drawText(displayGlyph, charX, charY, paint)
                     }
                 }
             }
@@ -799,6 +811,41 @@ internal fun drawPageContentVertical(
         titlePaint.fontFeatureSettings = originalTitleFeatures
         chapterNumPaint?.let { it.fontFeatureSettings = originalChapterNumFeatures }
     }
+}
+
+/**
+ * 单字 `drawText` 在部分 Android 字体上不会稳定触发 OpenType 竖排替换，因此对 Unicode
+ * 已定义的竖排兼容字形显式映射；正文仍保留原字符，搜索、选择和进度坐标不会变化。
+ */
+internal fun verticalPresentationGlyph(text: String): String = when (text) {
+    "，" -> "︐"
+    "、" -> "︑"
+    "。" -> "︒"
+    "：" -> "︓"
+    "；" -> "︔"
+    "！" -> "︕"
+    "？" -> "︖"
+    "…", "⋯" -> "︙"
+    "—", "―" -> "︱"
+    "（" -> "︵"
+    "）" -> "︶"
+    "｛" -> "︷"
+    "｝" -> "︸"
+    "〔" -> "︹"
+    "〕" -> "︺"
+    "【" -> "︻"
+    "】" -> "︼"
+    "《" -> "︽"
+    "》" -> "︾"
+    "〈" -> "︿"
+    "〉" -> "﹀"
+    "「" -> "﹁"
+    "」" -> "﹂"
+    "『" -> "﹃"
+    "』" -> "﹄"
+    "［" -> "﹇"
+    "］" -> "﹈"
+    else -> text
 }
 
 fun drawRecordedPageContent(
@@ -892,6 +939,7 @@ fun renderPageToBitmap(
         textColorSpans = textColorSpans,
         underlines = underlines,
         canvasWidth = width.toFloat(),
+        readerBgArgb = bgColor,
     )
     pageInfoOverlay?.let { overlay ->
         drawPageInfoOverlay(canvas, width, height, page, overlay)
@@ -1082,7 +1130,7 @@ internal fun drawImageColumn(
 ) {
     val targetWidth = (col.end - col.start).toInt().coerceAtLeast(1)
     val bitmap = ImageCache.get(col.src, targetWidth) ?: return
-    // Maintain aspect ratio within the allocated slot (ported from Legado)
+    // Scale and center images within the allocated slot.
     val slotW = col.end - col.start
     val slotH = line.lineBottom - line.lineTop
     val bmpW = bitmap.width.toFloat()

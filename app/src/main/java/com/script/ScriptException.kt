@@ -1,54 +1,55 @@
-/*
- * Decompiled with CFR 0.152.
- */
 package com.script
 
 class ScriptException : Exception {
-    var columnNumber: Int
-        private set
-    var fileName: String?
-        private set
-    var lineNumber: Int
-        private set
+    val columnNumber: Int
+    val fileName: String?
+    val lineNumber: Int
 
-    constructor(s: String?) : super(s) {
+    constructor(message: String?) : super(message) {
         fileName = null
         lineNumber = -1
         columnNumber = -1
     }
 
-    constructor(e: Exception?) : super(e) {
+    constructor(cause: Exception?) : super(cause) {
         fileName = null
         lineNumber = -1
         columnNumber = -1
     }
 
-    constructor(message: String?, fileName2: String?, lineNumber2: Int) : super(message) {
-        fileName = fileName2
-        lineNumber = lineNumber2
+    constructor(message: String?, fileName: String?, lineNumber: Int) : super(message) {
+        this.fileName = fileName
+        this.lineNumber = lineNumber
         columnNumber = -1
     }
 
-    constructor(message: String?, fileName2: String?, lineNumber2: Int, columnNumber2: Int) : super(
-        message
-    ) {
-        fileName = fileName2
-        lineNumber = lineNumber2
-        columnNumber = columnNumber2
+    constructor(
+        message: String?,
+        fileName: String?,
+        lineNumber: Int,
+        columnNumber: Int
+    ) : super(message) {
+        this.fileName = fileName
+        this.lineNumber = lineNumber
+        this.columnNumber = columnNumber
     }
 
-    override val message: String
+    override val message: String?
         get() {
-            val ret = super.message
-            if (fileName == null) {
-                return ret!!
+            val base = super.message
+            val location = formatLocation()
+            return when {
+                base == null -> location
+                location == null -> base
+                else -> "$base $location"
             }
-            var ret2 = "$ret in $fileName"
-            if (lineNumber != -1) {
-                ret2 = "$ret2 at line number $lineNumber"
-            }
-            return if (columnNumber != -1) {
-                "$ret2 at column number $columnNumber"
-            } else ret2
         }
+
+    private fun formatLocation(): String? {
+        val parts = ArrayList<String>(3)
+        fileName?.let { parts += "in $it" }
+        if (lineNumber >= 0) parts += "at line number $lineNumber"
+        if (columnNumber >= 0) parts += "at column number $columnNumber"
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    }
 }

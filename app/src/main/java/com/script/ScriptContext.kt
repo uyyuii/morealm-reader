@@ -1,13 +1,9 @@
-/*
- * Decompiled with CFR 0.152.
- */
 package com.script
 
 import java.io.Reader
 import java.io.Writer
 
 interface ScriptContext {
-
     var errorWriter: Writer
 
     var reader: Reader

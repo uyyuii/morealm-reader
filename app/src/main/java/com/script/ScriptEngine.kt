@@ -1,6 +1,3 @@
-/*
- * Decompiled with CFR 0.152.
- */
 package com.script
 
 import org.mozilla.javascript.Scriptable
@@ -10,7 +7,7 @@ import kotlin.coroutines.CoroutineContext
 interface ScriptEngine {
     var context: ScriptContext
 
-    fun createBindings(): Bindings?
+    fun createBindings(): Bindings
 
     @Throws(ScriptException::class)
     fun eval(reader: Reader, scope: Scriptable): Any?
@@ -57,11 +54,11 @@ interface ScriptEngine {
 
     fun getScriptContext(bindings: Bindings): ScriptContext
 
-    operator fun get(key: String): Any?
+    operator fun get(name: String): Any?
 
     fun getBindings(scope: Int): Bindings?
 
-    fun put(key: String, value: Any?)
+    fun put(name: String, value: Any?)
 
     fun setBindings(bindings: Bindings?, scope: Int)
 

@@ -48,9 +48,23 @@ val qqGroupId: String = providers.gradleProperty("qqGroupId").orNull
     ?: providers.environmentVariable("QQ_GROUP_ID").orNull
     ?: ""
 
+/**
+ * 更新下载渠道（百度 / 夸克网盘）分享链接 —— 同 qqGroupId 一样**故意不写源码**：
+ * local.properties（gitignored）→ -P 命令行 → 环境变量（CI secret）→ 缺省空串。
+ * 这样开源仓库 + commit 历史里都看不到具体网盘链接；空串时 UI 隐藏对应渠道按钮。
+ */
+fun downloadChannelUrl(prop: String, gradleKey: String, env: String): String =
+    providers.gradleProperty(gradleKey).orNull
+        ?: localSigningProperties.getProperty(prop)
+        ?: providers.environmentVariable(env).orNull
+        ?: ""
+val panBaiduUrl = downloadChannelUrl("pan.baidu.url", "panBaiduUrl", "PAN_BAIDU_URL")
+val panQuarkUrl = downloadChannelUrl("pan.quark.url", "panQuarkUrl", "PAN_QUARK_URL")
+
 android {
     namespace = "com.morealm.app"
     compileSdk = 35
+    ndkVersion = "27.0.12077973"
 
     lint {
         checkReleaseBuilds = false
@@ -61,8 +75,8 @@ android {
         applicationId = "com.morealm.app"
         minSdk = 21
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.5"
+        versionCode = 17
+        versionName = "2.1"
 
         // Room schema export
         ksp {
@@ -70,11 +84,29 @@ android {
         }
 
         // QQ 群号注入到 BuildConfig.QQ_GROUP_ID。
-        // 注意 escape：BuildConfig 字符串字面量要包含双引号，外层 Kotlin 字符串再 escape 一次。
+        // 注意 escape：BuildConfig 字符串字面量要包含双引号,外层 Kotlin 字符串再 escape 一次。
         buildConfigField("String", "QQ_GROUP_ID", "\"${qqGroupId}\"")
+        // 更新下载渠道（见上方 downloadChannelUrl）。空串时 UI 隐藏对应按钮。
+        buildConfigField("String", "PAN_BAIDU_URL", "\"${panBaiduUrl}\"")
+        buildConfigField("String", "PAN_QUARK_URL", "\"${panQuarkUrl}\"")
 
         // androidTest（Compose UI test）—— P3-2 引入；默认 AndroidJUnit4Runner
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Native ABI 过滤：覆盖现代 arm64 / 老设备 arm32 / 模拟器 + Chromebook。
+        // x86 已淘汰（NDK r17+ Google 弃用 32-bit x86）。
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+
+        // CMake 编译选项：-O3 优化、隐藏符号、关 RTTI / 异常以缩减 .so 体积 +
+        // 抬高静态分析门槛；c++_static 让 libc++ 静态链接避免运行时 .so 依赖。
+        externalNativeBuild {
+            cmake {
+                cppFlags("-O3", "-fvisibility=hidden", "-fno-rtti", "-fno-exceptions")
+                arguments("-DANDROID_STL=c++_static")
+            }
+        }
     }
 
     signingConfigs {
@@ -130,6 +162,15 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+    }
+
+    // CMake 入口：源码位于 app/src/main/cpp/CMakeLists.txt。
+    // AGP 8.7.x 默认 CMake 3.22.1，与此声明对齐避免本地 / CI 差异。
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 }
 
@@ -188,8 +229,8 @@ dependencies {
     implementation(libs.quick.transfer.core)
     implementation("org.apache.commons:commons-text:1.12.0")
 
-    // Rhino JS Engine — 跑 Legado 书源规则里的内嵌 JS 表达式（@js:.../`<js>...</js>` /
-    // ruleSearch/ruleContent 里的 evalJS 段）。MoRealm 不支持 SkyBook / OpenSchedule
+    // Rhino JS Engine — 跑 通用书源规则里的内嵌 JS 表达式（@js:.../`<js>...</js>` /
+    // ruleSearch/ruleContent 里的 evalJS 段）。MoRealm 不支持 脚本模块
     // 风格的整文件 JS 书源（lifecycle 函数模型，与 jsoup 规则模型不兼容），所以不需要
     // 引入 cash QuickJS / dokar3 quickjs-kt 这类 ES2020+ JS runtime。
     implementation("org.mozilla:rhino:1.8.1")
@@ -202,6 +243,7 @@ dependencies {
     // R1 (阶段 R1)：核心 layout 算法迁移到独立仓库 epub-layout。Android 端只调用 entry point +
     // 引用 public data class；内部 marker parser / cell stride 算法 / row offset 全 internal。
     implementation("com.morealm.epub:epub-layout")
+    implementation("com.morealm.epub:epub-render")
 
     // Image
     implementation(libs.coil.compose)
@@ -237,7 +279,7 @@ dependencies {
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
 
-    // WiFi 传书 — local HTTP server (ported from Legado NanoHTTPD)
+    // 局域网传书 HTTP 服务
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("org.nanohttpd:nanohttpd-websocket:2.3.1")
 

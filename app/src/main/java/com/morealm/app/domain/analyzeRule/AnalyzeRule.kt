@@ -13,7 +13,9 @@ import kotlinx.serialization.json.JsonArray
 import org.apache.commons.text.StringEscapeUtils
 import org.jsoup.nodes.Node
 import org.mozilla.javascript.NativeObject
+import org.mozilla.javascript.NativeArray
 import org.mozilla.javascript.Scriptable
+import org.mozilla.javascript.Undefined
 import java.lang.ref.WeakReference
 import java.net.URL
 import java.util.Locale
@@ -46,8 +48,6 @@ class AnalyzeRule(
 
     private val stringRuleCache = hashMapOf<String, List<SourceRule>>()
     private val regexCache = hashMapOf<String, Regex?>()
-    private var topScopeRef: WeakReference<Scriptable>? = null
-    private var evalJSCallCount = 0
 
     private var coroutineContext: CoroutineContext = EmptyCoroutineContext
 
@@ -134,22 +134,9 @@ class AnalyzeRule(
             } finally {
                 org.mozilla.javascript.Context.exit()
             }
-            val topScope = topScopeRef?.get()
-            // 优先使用 jsLib 共享作用域
-            val sharedScope = source?.jsLib?.let { SharedJsScope.getScope(it, coroutineContext) }
-            val scope = if (sharedScope != null) {
-                bindings.apply { prototype = sharedScope }
-            } else if (topScope == null) {
-                RhinoScriptEngine.getRuntimeScope(bindings).apply {
-                    if (evalJSCallCount++ > 16) {
-                        topScopeRef = WeakReference(prototype)
-                    }
-                }
-            } else {
-                bindings.apply {
-                    prototype = topScope
-                }
-            }
+            val scope = com.morealm.app.domain.source.SourceScriptRuntime.shared.createScope(
+                bindings, source?.jsLib, coroutineContext,
+            )
             // 使用编译缓存：相同 JS 源码只编译一次，后续直接执行已编译脚本
             val script = normalizeJsSnippet(jsStr)
             val compiled = scriptCache.getOrPut(script) {
@@ -213,7 +200,7 @@ class AnalyzeRule(
     // ── 获取文本列表 ──
 
     /**
-     * 通过 [BackstageWebView] 在浏览器壳内执行书源 JS 拿正文（Legado parity）。
+     * 通过 [BackstageWebView] 在浏览器壳内执行书源 JS 拿正文（参照实现对齐）。
      *
      * 用于 `@webjs:` 规则：把上一步的 [result] 通过 JS 前缀注入为全局 `var result`，
      * 然后让书源 JS 在已加载页面（[content] 当 html，[baseUrl] 当 base）中执行。
@@ -296,7 +283,7 @@ class AnalyzeRule(
                     }
                 }
             } else if (result is Map<*, *>) {
-                // Legado parity: GSON 解析 JSON 后 LinkedTreeMap 直接键访问。MoRealm
+                // 参照实现对齐: GSON 解析 JSON 后 LinkedTreeMap 直接键访问。MoRealm
                 // 用 kotlinx.serialization，但这里兜底任意 Map（覆盖 LinkedTreeMap /
                 // HashMap / kotlinx Json $unwrap）。
                 result = (result as Map<*, *>)[ruleList.first().rule]
@@ -388,7 +375,7 @@ class AnalyzeRule(
                     replaceRegex(it, sourceRule)
                 }
             } else if (result is Map<*, *>) {
-                // Legado parity: GSON 解析 JSON 后 LinkedTreeMap 直接键访问。MoRealm
+                // 参照实现对齐: GSON 解析 JSON 后 LinkedTreeMap 直接键访问。MoRealm
                 // 用 kotlinx.serialization，但这里兜底任意 Map（覆盖 LinkedTreeMap /
                 // HashMap / kotlinx Json $unwrap）。
                 result = (result as Map<*, *>)[ruleList.first().rule]?.toString()
@@ -507,13 +494,29 @@ class AnalyzeRule(
             }
         }
         result?.let {
-            return when (it) {
-                is List<*> -> it.filterNotNull()
-                is org.jsoup.select.Elements -> it.toList()
-                else -> listOf(it)
-            }
+            return normalizeElementList(it)
         }
         return ArrayList()
+    }
+
+    /**
+     * Rhino 的 NativeArray 不实现 Kotlin List。若把它作为一个元素继续传递，子规则
+     * `$.name` 会收到整组 ArrayList 而非单本对象，正是发现页日志中数组根节点告警的来源。
+     */
+    private fun normalizeElementList(value: Any): List<Any> = when (value) {
+        is NativeArray -> buildList {
+            val length = value.length.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            for (index in 0 until length) {
+                val item = value.get(index, value)
+                if (item !== Scriptable.NOT_FOUND && item !is Undefined && item != null) {
+                    addAll(normalizeElementList(item))
+                }
+            }
+        }
+        is List<*> -> value.filterNotNull().flatMap(::normalizeElementList)
+        is Array<*> -> value.filterNotNull().flatMap(::normalizeElementList)
+        is org.jsoup.select.Elements -> value.toList()
+        else -> listOf(value)
     }
 
     // ── 变量存取 ──

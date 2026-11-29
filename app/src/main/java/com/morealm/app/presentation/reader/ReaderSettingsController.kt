@@ -3,6 +3,8 @@ package com.morealm.app.presentation.reader
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
+import com.morealm.app.domain.db.HighlightWordDao
+import com.morealm.app.domain.entity.HighlightWord
 import com.morealm.app.domain.entity.ReaderStyle
 import com.morealm.app.domain.font.FontRepository
 import com.morealm.app.domain.preference.AppPreferences
@@ -10,6 +12,7 @@ import com.morealm.app.domain.repository.ReaderStyleRepository
 import com.morealm.app.core.log.AppLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.Json
 
 /**
  * Manages reader settings/preferences delegation for ReaderViewModel.
@@ -23,6 +26,7 @@ class ReaderSettingsController(
     private val context: Context,
     private val styleRepo: ReaderStyleRepository,
     private val fontRepo: FontRepository,
+    private val highlightWordDao: HighlightWordDao,
 ) {
     // ══════════════════════════════════════════════════════════════
     // Behavioral settings (DataStore) — NOT part of visual style
@@ -77,12 +81,28 @@ class ReaderSettingsController(
 
     val chineseConvertMode: StateFlow<Int> = prefs.chineseConvertMode
         .stateIn(scope, SharingStarted.Eagerly, 0)
+    /** 当前阅读器打开的本地 TXT 目录切分规则。 */
+    val customTxtChapterRegex: StateFlow<String> = prefs.customTxtChapterRegex
+        .stateIn(scope, SharingStarted.Eagerly, "")
 
     // Tap zone customization
     val tapActionTopLeft: StateFlow<String> = prefs.tapActionTopLeft.stateIn(scope, SharingStarted.Eagerly, "prev")
     val tapActionTopRight: StateFlow<String> = prefs.tapActionTopRight.stateIn(scope, SharingStarted.Eagerly, "next")
     val tapActionBottomLeft: StateFlow<String> = prefs.tapActionBottomLeft.stateIn(scope, SharingStarted.Eagerly, "prev")
     val tapActionBottomRight: StateFlow<String> = prefs.tapActionBottomRight.stateIn(scope, SharingStarted.Eagerly, "next")
+
+    /** 九宫格点击分区完整配置（"" = 未配置，消费端回退四角合成矩阵）。 */
+    val readerTapGrid: StateFlow<String> = prefs.readerTapGrid
+        .stateIn(scope, SharingStarted.Eagerly, "")
+
+    // ── EPUB 图片与排版来源 ──
+    /** 无图模式：隐藏结构化管线全部插图（重排版，不留空洞）。 */
+    val epubHideImages: StateFlow<Boolean> = prefs.epubHideImages
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** 排版来源：false=跟随书籍（authored 优先）；true=用户定义（缩进/行距/段距用用户值）。 */
+    val epubTypographyOverride: StateFlow<Boolean> = prefs.epubTypographyOverride
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     // Header/footer customization
     val headerLeft: StateFlow<String> = prefs.headerLeft.stateIn(scope, SharingStarted.Eagerly, "chapter")
@@ -119,8 +139,8 @@ class ReaderSettingsController(
         .stateIn(scope, SharingStarted.Eagerly, 18f)
 
     val lineHeight: StateFlow<Float> = activeStyle
-        .map { it?.lineHeight ?: 2.0f }
-        .stateIn(scope, SharingStarted.Eagerly, 2.0f)
+        .map { it?.lineHeight ?: 1.4f }
+        .stateIn(scope, SharingStarted.Eagerly, 1.4f)
 
     val fontFamily: StateFlow<String> = activeStyle
         .map { it?.fontFamily ?: "noto_serif_sc" }
@@ -142,6 +162,18 @@ class ReaderSettingsController(
     val paragraphSpacing: StateFlow<Int> = activeStyle
         .map { it?.paragraphSpacing ?: 8 }
         .stateIn(scope, SharingStarted.Eagerly, 8)
+
+    /**
+     * 首行缩进「字符数」—— 0=顶格 / 1 / 2（默认，CJK 排版标准两字缩进）。
+     *
+     * 存储在 [ReaderStyle.paragraphIndent] 里（N 个全角空格 U+3000）。派生成 Int 供 UI
+     * chip 选中态比对；写回走 [setFirstLineIndent]。缩进对 TXT 是预埋进正文字符（影响 cp），
+     * 对 EPUB 是排版层 config（EPUB 自带 CSS text-indent 优先，缺失才用这个值），
+     * 详见 [ReaderChapterController.normalizeTxtParagraphIndent] 与 ScrollLayoutEngine。
+     */
+    val firstLineIndent: StateFlow<Int> = activeStyle
+        .map { it?.paragraphIndent?.count { c -> c == '　' } ?: 2 }
+        .stateIn(scope, SharingStarted.Eagerly, 2)
 
     val marginHorizontal: StateFlow<Int> = activeStyle
         .map { it?.paddingLeft ?: 24 }
@@ -174,6 +206,18 @@ class ReaderSettingsController(
     val pageAnim: StateFlow<String> = prefs.pageAnim
         .stateIn(scope, SharingStarted.Eagerly, "slide")
 
+    /** 「文字上色」总开关 —— 全局行为偏好，透传给排版引擎（两个 page-level Host）。 */
+    val ruleColorEnabled: StateFlow<Boolean> = prefs.ruleColorEnabled
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** 「文字上色」调色板用户覆盖编码串 —— 透传给排版引擎 resolve 调色板（空 = 全默认）。 */
+    val ruleColorPalette: StateFlow<String> = prefs.ruleColorPalette
+        .stateIn(scope, SharingStarted.Eagerly, "")
+
+    /** 用户高亮词表 —— 透传给排版引擎构造 HighlightWordMatcher（空 = 不做高亮词上色）。 */
+    val highlightWords: StateFlow<List<HighlightWord>> = highlightWordDao.observeAll()
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
     /**
      * 章节标题对齐：0=左 / 1=中 / 2=右。
      * 来自 [com.morealm.app.domain.preference.AppPreferences.titleAlign] 全局偏好；
@@ -189,6 +233,16 @@ class ReaderSettingsController(
     fun initialize() {
         scope.launch(Dispatchers.IO) {
             styleRepo.ensureDefaults()
+            // 内置 preset 版本同步：升级后首次启动把内置 preset 刷为最新默认值（让 lineHeight 等
+            // 默认变更对老用户立即生效，无需手动「恢复出厂」）。版本守卫确保只在 PRESET_VERSION
+            // 提升后刷一次，不会每次启动重置用户对内置 preset 的临时调整；用户自建样式（非
+            // preset_ id）不在 [ReaderStyle.defaults] 内，upsertAll 不会动它们。
+            val synced = prefs.presetSyncedVersion.first()
+            if (synced < ReaderStyle.PRESET_VERSION) {
+                styleRepo.upsertAll(ReaderStyle.defaults())
+                prefs.setPresetSyncedVersion(ReaderStyle.PRESET_VERSION)
+                AppLog.info("Settings", "builtin presets synced → v${ReaderStyle.PRESET_VERSION}")
+            }
         }
         scope.launch {
             _activeStyleId.value = prefs.activeReaderStyle.first()
@@ -256,6 +310,20 @@ class ReaderSettingsController(
         scope.launch { prefs.setTapAction(key, action) }
     }
 
+    fun setReaderTapGrid(value: String) {
+        scope.launch {
+            if (value.isBlank()) prefs.clearReaderTapGrid() else prefs.setReaderTapGrid(value)
+        }
+    }
+
+    fun setEpubHideImages(enabled: Boolean) {
+        scope.launch { prefs.setEpubHideImages(enabled) }
+    }
+
+    fun setEpubTypographyOverride(enabled: Boolean) {
+        scope.launch { prefs.setEpubTypographyOverride(enabled) }
+    }
+
     fun setHeaderFooter(slot: String, value: String) {
         val key = when (slot) {
             "headerLeft" -> AppPreferences.Keys.HEADER_LEFT
@@ -288,6 +356,17 @@ class ReaderSettingsController(
 
     fun setParagraphSpacing(value: Int) = updateStyle { it.copy(paragraphSpacing = value) }
 
+    /**
+     * 设置首行缩进字符数（0..2）。写 [ReaderStyle.paragraphIndent] = N 个全角空格。
+     *
+     * **注意**：TXT 的缩进是烘进正文字符的（[ReaderChapterController.normalizeTxtParagraphIndent]
+     * 按此值预埋），改这个值必须触发**重新取章 + 重排**才生效——由 ReaderViewModel
+     * 监听 paragraphIndent 变化处理（同简繁转换的 reload 模式）。EPUB 侧是排版 config，
+     * activeStyle 回流即自动重排，无需额外 reload。
+     */
+    fun setFirstLineIndent(count: Int) =
+        updateStyle { it.copy(paragraphIndent = "　".repeat(count.coerceIn(0, 4))) }
+
     fun setMarginHorizontal(value: Int) = updateStyle { it.copy(paddingLeft = value, paddingRight = value) }
 
     fun setMarginTop(value: Int) = updateStyle { it.copy(paddingTop = value) }
@@ -296,7 +375,21 @@ class ReaderSettingsController(
 
     fun setCustomCss(css: String) = updateStyle { it.copy(customCss = css) }
 
-    fun setCustomBgImage(uri: String) = updateStyle { it.copy(customBgImage = uri) }
+    /**
+     * 用户明确选择/编辑“阅读配色组”后，清掉旧版三处独立背景覆盖。
+     *
+     * 升级时不主动迁移或删除，保证老用户首次打开仍是原视觉；只有用户操作配色球才把
+     * 背景控制权交回 [com.morealm.app.domain.entity.ThemeEntity.backgroundImageUri]。
+     */
+    fun clearLegacyReaderBackgroundOverrides() {
+        scope.launch(Dispatchers.IO) {
+            activeStyle.value
+                ?.takeIf { it.customBgImage.isNotEmpty() }
+                ?.let { styleRepo.upsert(it.copy(customBgImage = "")) }
+            prefs.setReaderBgImageDay("")
+            prefs.setReaderBgImageNight("")
+        }
+    }
 
     fun setPageAnim(anim: String) {
         scope.launch { prefs.setPageAnim(anim) }
@@ -349,8 +442,8 @@ class ReaderSettingsController(
             prefs.setActiveReaderStyle("preset_paper")
 
             // ── 阅读相关 prefs 全面 reset 到默认值 ─────────────────────────
-            prefs.setPageTurnMode(PageTurnMode.SCROLL.key)
-            prefs.setPageAnim("slide")
+            prefs.setPageTurnMode(PageTurnMode.SWIPE_LR.key)
+            prefs.setPageAnim("cover")
             prefs.setReadingDirection("horizontal")
             prefs.setScreenOrientation(-1)
             prefs.setTextSelectable(true)
@@ -413,6 +506,79 @@ class ReaderSettingsController(
             if (_activeStyleId.value == styleId) {
                 _activeStyleId.value = "preset_paper"
                 prefs.setActiveReaderStyle("preset_paper")
+            }
+        }
+    }
+
+    // ── Style preset import / export（与主题 MoRealmThemeBundle 同款信封模式）──
+
+    // encodeDefaults=true 是信封模式的命根：format/version 判别符是默认值字段，
+    // 默认 encodeDefaults=false 会把它们从导出 JSON 里整个吞掉 → 自己导的文件
+    // 自己不认（round-trip 必失败，2026-07-28 实证）。
+    private val styleJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** 一次性提示流（导入成功 / 失败、导出完成），UI 层弹 snackbar/toast。 */
+    private val _styleTransferMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val styleTransferMessage: SharedFlow<String> = _styleTransferMessage.asSharedFlow()
+
+    /** 导出当前生效的排版预设（含用户在其上做过的所有调整）为 JSON。 */
+    fun exportActiveStyle(outputUri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val style = activeStyle.value ?: return@launch
+                val bundle = MoRealmReaderStyleBundle(styles = listOf(style.toExportData()))
+                val jsonStr = styleJson.encodeToString(
+                    MoRealmReaderStyleBundle.serializer(), bundle,
+                )
+                context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                    out.write(jsonStr.toByteArray(Charsets.UTF_8))
+                } ?: return@launch
+                _styleTransferMessage.emit("已导出排版预设：${style.name}")
+                AppLog.info("Settings", "Exported reader style '${style.name}'")
+            } catch (e: Exception) {
+                AppLog.error("Settings", "Reader style export failed", e)
+                _styleTransferMessage.emit("导出失败：${e.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    /**
+     * 从 JSON 导入排版预设。每条落地为**新的自定义预设**（新 id / 非 builtin），
+     * 不覆盖任何既有预设；重名自动加序号。导入后切换到第一条导入的预设立即生效。
+     */
+    fun importStylesFromUri(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader()?.readText()?.trim() ?: return@launch
+                val imported = parseReaderStyleBundle(styleJson, text)
+                if (imported.isEmpty()) {
+                    _styleTransferMessage.emit("导入失败：不是有效的排版预设文件")
+                    return@launch
+                }
+                val existing = styleRepo.getAllSync()
+                val usedNames = existing.map { it.name }.toMutableSet()
+                var nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
+                val entities = imported.map { data ->
+                    var name = data.name.ifBlank { "导入预设" }
+                    var n = 2
+                    while (name in usedNames) name = "${data.name} ($n)".also { n++ }
+                    usedNames.add(name)
+                    data.copy(name = name).toEntity(
+                        id = "custom_${System.currentTimeMillis()}_${nextOrder}",
+                        sortOrder = nextOrder++,
+                    )
+                }
+                styleRepo.upsertAll(entities)
+                entities.first().id.let { id ->
+                    _activeStyleId.value = id
+                    prefs.setActiveReaderStyle(id)
+                }
+                _styleTransferMessage.emit("已导入 ${entities.size} 个排版预设")
+                AppLog.info("Settings", "Imported ${entities.size} reader style(s)")
+            } catch (e: Exception) {
+                AppLog.error("Settings", "Reader style import failed", e)
+                _styleTransferMessage.emit("导入失败：${e.message ?: "未知错误"}")
             }
         }
     }

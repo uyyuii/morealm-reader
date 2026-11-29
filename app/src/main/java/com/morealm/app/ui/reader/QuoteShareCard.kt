@@ -35,7 +35,7 @@ import java.io.File
 /* ── Quote Share Card ── */
 
 /**
- * Quote share card dialog — ported from MoRealm HTML prototype's quote modal.
+ * Quote share card dialog implemented from this project's existing interaction prototype.
  * Renders a gradient card tinted with the current theme accent color,
  * captures it as a bitmap, and shares via Android share sheet.
  */

@@ -12,11 +12,13 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import com.morealm.app.core.log.AppLog
 import com.morealm.app.domain.entity.Highlight
-import com.morealm.app.domain.render.layout.ScrollChapterLayout
+import com.morealm.epub.render.ScrollChapterLayout
 import com.morealm.app.domain.render.layout.ScrollHighlightDrawSpec
-import com.morealm.app.domain.render.layout.ScrollLine
-import com.morealm.app.domain.render.layout.findColumnAt
+import com.morealm.epub.render.ScrollLine
+import com.morealm.epub.render.findColumnAt
 import com.morealm.epub.compat.BlockStyle
+import com.morealm.app.ui.reader.renderer.adaptAuthoredForegroundForReaderBg
+import com.morealm.app.ui.reader.renderer.linkForegroundForReaderBg
 
 /**
  * 单章 Canvas 子树 —— [ScrollCanvasRenderer] 三块面板的子组件。
@@ -68,6 +70,7 @@ fun ChapterPaneCanvas(
     bookmarkCps: List<Int> = emptyList(),
     /** 书签三角颜色（默认 Material error 红橙色，与 V1 hasBookmark 一致） */
     bookmarkArgb: Int = 0xFFD32F2F.toInt(),
+    readerBgArgb: Int = 0xFFFFFFFF.toInt(),
     /** Viewport y 范围 lambda（相对章顶）。null = 该章完全不在 viewport，整章 skip。 */
     viewportRangeProvider: () -> Pair<Float, Float>? = { null },
     modifier: Modifier = Modifier,
@@ -191,20 +194,37 @@ fun ChapterPaneCanvas(
                 pageOffsetY = pageBottom
                 // 视口剔除：page 完全在 viewport 之上 / 之下 → 整页 skip
                 if (pageBottom < viewportTop || pageTop > viewportBottom) continue
+                // **2026-05-28 Container box group** —— 一页一次，画外层装饰容器 box，在
+                // per-line box 之前（让 per-line box 叠在 group box 上层）。
+                val visibleW = (chapter.viewWidth - chapter.paddingLeft * 2).toFloat()
+                drawScrollContainerBoxes(
+                    nc, page.lines, chapter.boxGroupStyles, pageTop, 0f, visibleW,
+                    fontSizeScale = contentPaint.textSize / 16f,
+                    readerBgArgb = readerBgArgb,
+                )
+                drawScrollParagraphBlockStyles(
+                    canvas = nc,
+                    lines = page.lines,
+                    pageTop = pageTop,
+                    fallbackLeft = 0f,
+                    fallbackRight = visibleW,
+                    fontSizeScale = contentPaint.textSize / 16f,
+                    readerBgArgb = readerBgArgb,
+                )
                 for (line in page.lines) {
-                    // P3-5b Phase 3：CSS box 装饰（圆角背景 / 边框）必须画在文字 / 图片之前
-                    // **阶段 2-H bugfix v3**：fontSizeScale = contentPaint.textSize / 16f
-                    val visibleW = (chapter.viewWidth - chapter.paddingLeft * 2).toFloat()
-                    drawScrollLineBlockStyle(
-                        nc, line, pageTop, 0f, visibleW,
-                        fontSizeScale = contentPaint.textSize / 16f,
-                    )
                     if (line.isImage) {
                         // ── 图片段（V1 PageContentDrawer.drawImageColumn 等价路径）──
                         // V2 image line：columns 空，imageSrc 非空，lineHeight = imgHeight
                         // 算法：等比缩放到 slot 内（slot = visibleWidth × imgHeight），居中。
                         val src = line.imageSrc ?: continue
-                        val slotW = (chapter.viewWidth - chapter.paddingLeft * 2).toFloat()
+                        // box 内的图按 box 内容区取 slot（同 PagePaneCanvas）；引擎未给区间
+                        // （box 外 / fullpage）退化为整个可见宽。
+                        val fullSlotW = (chapter.viewWidth - chapter.paddingLeft * 2).toFloat()
+                        val boxLeft = line.imageLeftPx
+                        val boxRight = line.imageRightPx
+                        val inBox = boxRight > boxLeft
+                        val slotW = if (inBox) boxRight - boxLeft else fullSlotW
+                        val baseX = if (inBox) boxLeft else 0f
                         val slotH = line.lineBottom - line.lineTop
                         val bitmap = com.morealm.app.domain.render.ImageCache.get(
                             src, slotW.toInt().coerceAtLeast(1),
@@ -214,7 +234,7 @@ fun ChapterPaneCanvas(
                         val scale = minOf(slotW / bmpW, slotH / bmpH)
                         val drawW = bmpW * scale
                         val drawH = bmpH * scale
-                        val offsetX = (slotW - drawW) / 2f
+                        val offsetX = baseX + (slotW - drawW) / 2f
                         val offsetY = pageTop + line.lineTop + (slotH - drawH) / 2f
                         nc.drawBitmap(
                             bitmap,
@@ -222,6 +242,13 @@ fun ChapterPaneCanvas(
                             android.graphics.RectF(offsetX, offsetY, offsetX + drawW, offsetY + drawH),
                             null,
                         )
+                        continue
+                    }
+                    if (line.isHorizontalRule) {
+                        // ── <hr/> 横线 ── line 垂直中线画一条贴 box 内容宽的水平线（columns 空）。
+                        // 线色 / 线型 / 线宽消费 hr 段声明（详 drawHorizontalRuleLine KDoc）。
+                        val cy = pageTop + line.lineTop + (line.lineBottom - line.lineTop) / 2f
+                        drawHorizontalRuleLine(nc, line, cy, contentPaint, bgFillPaint)
                         continue
                     }
                     val paint: TextPaint
@@ -250,7 +277,9 @@ fun ChapterPaneCanvas(
 
                     val baselineY = pageTop + line.lineTop + ascent
                     // P3-5b Step 2a：段落统一字体色（同 PagePaneCanvas 同位逻辑）
-                    val paragraphColor = line.blockStyle.textColor
+                    val paragraphColor = line.blockStyle.textColor?.let {
+                        adaptAuthoredForegroundForReaderBg(it, readerBgArgb, line.blockStyle.backgroundColor)
+                    }
                     if (paragraphColor != null) paint.color = paragraphColor
                     // P3-5b Step 2b：text-shadow（c-shadow-* 彩色描边光晕，详 PagePaneCanvas 同位）
                     // **bugfix 2026-05-22**：blur < 1px 跳过 setShadowLayer（某 EPUB vol-text
@@ -258,7 +287,12 @@ fun ChapterPaneCanvas(
                     val ts = line.blockStyle.textShadow
                     val shadowApplied = ts != null && ts.blurRadius >= 1f
                     if (shadowApplied) {
-                        paint.setShadowLayer(ts!!.blurRadius, ts.offsetX, ts.offsetY, ts.color)
+                        paint.setShadowLayer(
+                            ts!!.blurRadius,
+                            ts.offsetX,
+                            ts.offsetY,
+                            adaptAuthoredForegroundForReaderBg(ts.color, readerBgArgb),
+                        )
                     }
                     // **D1.a DIAG**：仅当本行 line 有 textShadow 时打 log
                     if (ts != null) {
@@ -266,9 +300,10 @@ fun ChapterPaneCanvas(
                             "D1a/Shadow",
                             "ChapterPane ts blur=${ts.blurRadius} dx=${ts.offsetX} dy=${ts.offsetY} " +
                                 "color=0x${ts.color.toUInt().toString(16)} applied=$shadowApplied " +
-                                "lineText='${line.text.take(15)}'",
+                            "lineText='${line.text.take(15)}'",
                         )
                     }
+                    val blockRotationSave = saveScrollLineRotation(nc, page.lines, line, pageOffsetY)
                     // **D 模型 (阶段 1 重构)** 分发优先级：cells != null → drawCellsRow (table line)
                     // > atoms != null → drawAtomsRow (普通段 atom 路径) > columns 路径
                     val lineCells = line.cells
@@ -278,7 +313,9 @@ fun ChapterPaneCanvas(
                             nc, lineCells, line, paint, pageOffsetY,
                             textColorByCp = textColorByCp,
                             defaultColor = defaultColor,
+                            readerBgArgb = readerBgArgb,
                         )
+                        if (blockRotationSave != null) nc.restoreToCount(blockRotationSave)
                         if (paragraphColor != null) paint.color = defaultColor
                         if (shadowApplied) paint.clearShadowLayer()
                         if (savedTypeface != null) paint.typeface = savedTypeface
@@ -289,7 +326,9 @@ fun ChapterPaneCanvas(
                             nc, lineAtoms, line, paint, baselineY, pageOffsetY,
                             textColorByCp = textColorByCp,
                             defaultColor = defaultColor,
+                            readerBgArgb = readerBgArgb,
                         )
+                        if (blockRotationSave != null) nc.restoreToCount(blockRotationSave)
                         if (paragraphColor != null) paint.color = defaultColor
                         if (shadowApplied) paint.clearShadowLayer()
                         if (savedTypeface != null) paint.typeface = savedTypeface
@@ -299,7 +338,7 @@ fun ChapterPaneCanvas(
                         // A4b：inline image 占位列（charData = U+FFFC）→ ImageCache + drawBitmap
                         if (col.inlineImageSrc != null) {
                             val bmp = com.morealm.app.domain.render.ImageCache.get(
-                                col.inlineImageSrc, (col.end - col.start).toInt(),
+                                col.inlineImageSrc!!, (col.end - col.start).toInt(),
                             )
                             if (bmp != null) {
                                 val bmpW = bmp.width.toFloat()
@@ -319,16 +358,42 @@ fun ChapterPaneCanvas(
                             }
                             continue
                         }
-                        // 优先级：用户高亮 > col.colorArgb（CSS char-level） > 段落 paragraphColor > paint 默认
-                        val overrideColor = textColorByCp[col.chapterPosition] ?: col.colorArgb
-                        if (overrideColor != null) {
-                            paint.color = overrideColor
-                            nc.drawText(col.charData, col.start, baselineY, paint)
-                            paint.color = paragraphColor ?: defaultColor
-                        } else {
-                            nc.drawText(col.charData, col.start, baselineY, paint)
+                        // 优先级：用户高亮 > 链接色 > col.colorArgb（CSS char-level） > 段落 paragraphColor > paint 默认
+                        val overrideColor = textColorByCp[col.chapterPosition]
+                            ?: (if (col.isLink) linkForegroundForReaderBg(readerBgArgb) else null)
+                            ?: col.colorArgb?.let {
+                                adaptAuthoredForegroundForReaderBg(
+                                    it,
+                                    readerBgArgb,
+                                    line.blockStyle.backgroundColor,
+                                )
+                            }
+                        // 上下标：sup 上移 0.35×字号 / sub 下移 0.15×字号（同 PagePaneCanvas 列路径）
+                        val colBaselineY = when {
+                            col.baselineShift > 0 -> baselineY - paint.textSize * 0.35f
+                            col.baselineShift < 0 -> baselineY + paint.textSize * 0.15f
+                            else -> baselineY
+                        }
+                        paint.withEpubTypeface(col.fontFamily) {
+                            if (overrideColor != null) {
+                                paint.color = overrideColor
+                                nc.drawText(col.charData, col.start, colBaselineY, paint)
+                                paint.color = paragraphColor ?: defaultColor
+                            } else {
+                                nc.drawText(col.charData, col.start, colBaselineY, paint)
+                            }
+                        }
+                        // v23 着重号：记号色 = 声明色（夜间适配）> 该字符实际前景色
+                        col.emphasis?.let { mark ->
+                            val markColor = mark.colorArgb?.let {
+                                adaptAuthoredForegroundForReaderBg(it, readerBgArgb, line.blockStyle.backgroundColor)
+                            } ?: overrideColor ?: paragraphColor ?: defaultColor
+                            drawEmphasisMark(
+                                nc, mark, (col.start + col.end) / 2f, colBaselineY, paint.textSize, paint, markColor,
+                            )
                         }
                     }
+                    if (blockRotationSave != null) nc.restoreToCount(blockRotationSave)
                     if (paragraphColor != null) paint.color = defaultColor
                     if (shadowApplied) paint.clearShadowLayer()
                     if (savedTypeface != null) paint.typeface = savedTypeface
@@ -391,13 +456,14 @@ fun ChapterPaneCanvas(
  */
 private fun drawAtomsRow(
     canvas: android.graphics.Canvas,
-    atoms: List<com.morealm.app.domain.render.layout.Atom>,
-    line: com.morealm.app.domain.render.layout.ScrollLine,
+    atoms: List<com.morealm.epub.render.Atom>,
+    line: com.morealm.epub.render.ScrollLine,
     basePaint: android.text.TextPaint,
     baselineY: Float,
     pageOffsetY: Float,
     textColorByCp: Map<Int, Int> = emptyMap(),
     defaultColor: Int = basePaint.color,
+    readerBgArgb: Int,
 ) {
     // **bugfix 2026-05-22**：用 line.columns[0].start 作初始 x，让 atoms 路径 honor
     // CSS text-align cascade 算出的居中偏移（见 PagePaneCanvas.drawByAtoms 同款修复）
@@ -405,39 +471,91 @@ private fun drawAtomsRow(
     var atomStartCp = line.firstChapterPos  // A5 Step 2：atom 起始 cp 用于 textColorByCp 查询
     for (atom in atoms) {
         when (atom) {
-            is com.morealm.app.domain.render.layout.TextRun -> {
+            is com.morealm.epub.render.TextRun -> {
                 val baseSize = basePaint.textSize
                 val scale = atom.sizeScale
                 if (scale != 1f) basePaint.textSize = baseSize * scale
-                // sizeScale ≠ 1 时 vertical-align: top fallback；= 1 沿用 caller baselineY
-                val effectiveBaselineY = if (scale != 1f) {
-                    pageOffsetY + line.lineTop + basePaint.textSize * 0.8f
-                } else baselineY
-                val hasOverride = if (textColorByCp.isNotEmpty()) {
-                    (0 until atom.cpCount).any { textColorByCp.containsKey(atomStartCp + it) }
-                } else false
-                if (hasOverride) {
-                    var cx = x
-                    val baseColor = atom.colorArgb ?: defaultColor
-                    for (ci in atom.text.indices) {
-                        val cp = atomStartCp + ci
-                        val color = textColorByCp[cp] ?: baseColor
-                        basePaint.color = color
-                        val ch = atom.text[ci].toString()
-                        canvas.drawText(ch, cx, effectiveBaselineY, basePaint)
-                        cx += basePaint.measureText(ch)
-                    }
-                    basePaint.color = defaultColor
+                // 上下标优先（同 PagePaneCanvas.drawByAtoms：sup 上移 0.33× / sub 下移 0.15×
+                // 父字号）；否则 sizeScale ≠ 1 时 vertical-align: top fallback；= 1 沿用 caller baselineY
+                val effectiveBaselineY = when {
+                    atom.baselineShift > 0 -> baselineY - baseSize * 0.33f
+                    atom.baselineShift < 0 -> baselineY + baseSize * 0.15f
+                    scale != 1f -> pageOffsetY + line.lineTop + basePaint.textSize * 0.8f
+                    else -> baselineY
+                }
+                // 链接色 > CSS char-level 色（同 PagePaneCanvas）
+                val atomOverrideColor = if (atom.isLink) {
+                    linkForegroundForReaderBg(readerBgArgb)
                 } else {
-                    val origColor = basePaint.color
-                    if (atom.colorArgb != null) basePaint.color = atom.colorArgb
-                    canvas.drawText(atom.text, x, effectiveBaselineY, basePaint)
-                    if (atom.colorArgb != null) basePaint.color = origColor
+                    atom.colorArgb?.let {
+                        adaptAuthoredForegroundForReaderBg(it, readerBgArgb, atom.inlineBgArgb)
+                    }
+                }
+                basePaint.withEpubTypeface(atom.fontFamily) {
+                    val rotationSave = if (atom.rotationDegrees != 0f) {
+                        canvas.save().also {
+                            canvas.rotate(
+                                atom.rotationDegrees,
+                                x + atom.width / 2f,
+                                effectiveBaselineY - basePaint.textSize * 0.3f,
+                            )
+                        }
+                    } else null
+                    // Phase 4：字符级 inline 背景盒子（底层方块），无 bg 时零开销返回
+                    drawInlineBg(canvas, atom, x, effectiveBaselineY, basePaint, readerBgArgb)
+                    val textX = x + atom.inlineBgPaddingLeftPx
+                    val hasOverride = if (textColorByCp.isNotEmpty()) {
+                        (0 until atom.cpCount).any { textColorByCp.containsKey(atomStartCp + it) }
+                    } else false
+                    if (hasOverride) {
+                        var cx = textX
+                        val baseColor = atomOverrideColor ?: defaultColor
+                        for (ci in atom.text.indices) {
+                            val cp = atomStartCp + ci
+                            val color = textColorByCp[cp] ?: baseColor
+                            basePaint.color = color
+                            val ch = atom.text[ci].toString()
+                            canvas.drawText(ch, cx, effectiveBaselineY, basePaint)
+                            cx += basePaint.measureText(ch)
+                        }
+                        basePaint.color = defaultColor
+                    } else {
+                        val origColor = basePaint.color
+                        if (atomOverrideColor != null) {
+                            basePaint.color = atomOverrideColor
+                        }
+                        canvas.drawText(atom.text, textX, effectiveBaselineY, basePaint)
+                        if (atomOverrideColor != null) basePaint.color = origColor
+                    }
+                    // v23 着重号：逐字符按实测 advance 定字心（同 PagePaneCanvas.drawByAtoms）
+                    atom.emphasis?.let { mark ->
+                        val markColor = mark.colorArgb?.let {
+                            adaptAuthoredForegroundForReaderBg(it, readerBgArgb, atom.inlineBgArgb)
+                        } ?: atomOverrideColor ?: defaultColor
+                        var cx = textX
+                        var ci = 0
+                        while (ci < atom.text.length) {
+                            val end = if (atom.text[ci].isHighSurrogate() && ci + 1 < atom.text.length &&
+                                atom.text[ci + 1].isLowSurrogate()
+                            ) ci + 2 else ci + 1
+                            val ch = atom.text.substring(ci, end)
+                            val w = basePaint.measureText(ch)
+                            if (ch.isNotBlank()) {
+                                drawEmphasisMark(
+                                    canvas, mark, cx + w / 2f, effectiveBaselineY,
+                                    basePaint.textSize, basePaint, markColor,
+                                )
+                            }
+                            cx += w
+                            ci = end
+                        }
+                    }
+                    if (rotationSave != null) canvas.restoreToCount(rotationSave)
                 }
                 if (scale != 1f) basePaint.textSize = baseSize
                 x += atom.width
             }
-            is com.morealm.app.domain.render.layout.InlineImage -> {
+            is com.morealm.epub.render.InlineImage -> {
                 val bmp = com.morealm.app.domain.render.ImageCache.get(atom.src, atom.width.toInt())
                 if (bmp != null) {
                     val slotH = line.lineBottom - line.lineTop
@@ -472,53 +590,93 @@ private fun drawAtomsRow(
  */
 private fun drawCellsRow(
     canvas: android.graphics.Canvas,
-    cells: List<com.morealm.app.domain.render.layout.ScrollLineCell>,
-    line: com.morealm.app.domain.render.layout.ScrollLine,
+    cells: List<com.morealm.epub.render.ScrollLineCell>,
+    line: com.morealm.epub.render.ScrollLine,
     basePaint: android.text.TextPaint,
     pageOffsetY: Float,
     textColorByCp: Map<Int, Int> = emptyMap(),
     defaultColor: Int = basePaint.color,
+    readerBgArgb: Int,
 ) {
     val baseSize = basePaint.textSize
+    val fontScale = baseSize / 16f
     var atomStartCp = line.firstChapterPos
     for (cell in cells) {
-        // 未来 Task 2-D：cell.backgroundColor / borderRadiusPx 装饰盒
+        // SCROLL 与 PAGE 必须消费同一份 cell border box；否则同一本书两种翻页模式几何不同。
+        cell.boxStyle?.let { style ->
+            val decorationTop = pageOffsetY + line.lineTop + cell.contentTop +
+                cell.decorationTopOffsetY
+            drawBoxDecorations(
+                canvas = canvas,
+                style = style,
+                rectLeft = cell.contentLeft,
+                rectTop = decorationTop,
+                rectRight = cell.contentLeft + cell.decorationWidth,
+                rectBottom = decorationTop + cell.decorationHeight,
+                fontSizeScale = fontScale,
+                readerBgArgb = readerBgArgb,
+                dashPhasePx = cell.borderDashPhasePx,
+            )
+        }
         for (atom in cell.atoms) {
             when (atom) {
-                is com.morealm.app.domain.render.layout.TextRun -> {
+                is com.morealm.epub.render.TextRun -> {
                     val scale = atom.sizeScale
                     if (scale != 1f) basePaint.textSize = baseSize * scale
-                    val effectiveX = cell.contentLeft + cell.padding + atom.cellLocalX
+                    val effectiveX = cell.contentLeft + cell.paddingLeft + atom.cellLocalX
                     val effectiveBaselineY = pageOffsetY + line.lineTop + cell.contentTop +
-                        cell.padding + atom.cellLocalY + atom.baseline
-                    val hasOverride = if (textColorByCp.isNotEmpty()) {
-                        (0 until atom.cpCount).any { textColorByCp.containsKey(atomStartCp + it) }
-                    } else false
-                    if (hasOverride) {
-                        var cx = effectiveX
-                        val baseColor = atom.colorArgb ?: defaultColor
-                        for (ci in atom.text.indices) {
-                            val cp = atomStartCp + ci
-                            basePaint.color = textColorByCp[cp] ?: baseColor
-                            val ch = atom.text[ci].toString()
-                            canvas.drawText(ch, cx, effectiveBaselineY, basePaint)
-                            cx += basePaint.measureText(ch)
+                        cell.paddingTop + cell.contentOffsetY + atom.cellLocalY + atom.baseline
+                    basePaint.withEpubTypeface(atom.fontFamily) {
+                        val rotationSave = if (atom.rotationDegrees != 0f) {
+                            canvas.save().also {
+                                canvas.rotate(
+                                    atom.rotationDegrees,
+                                    effectiveX + atom.width / 2f,
+                                    effectiveBaselineY - basePaint.textSize * 0.3f,
+                                )
+                            }
+                        } else null
+                        // Phase 4：字符级 inline 背景盒子（底层方块），无 bg 时零开销返回
+                        drawInlineBg(canvas, atom, effectiveX, effectiveBaselineY, basePaint, readerBgArgb)
+                        val textX = effectiveX + atom.inlineBgPaddingLeftPx
+                        val hasOverride = if (textColorByCp.isNotEmpty()) {
+                            (0 until atom.cpCount).any { textColorByCp.containsKey(atomStartCp + it) }
+                        } else false
+                        if (hasOverride) {
+                            var cx = textX
+                            val baseColor = atom.colorArgb?.let {
+                                adaptAuthoredForegroundForReaderBg(it, readerBgArgb, atom.inlineBgArgb)
+                            } ?: defaultColor
+                            for (ci in atom.text.indices) {
+                                val cp = atomStartCp + ci
+                                basePaint.color = textColorByCp[cp] ?: baseColor
+                                val ch = atom.text[ci].toString()
+                                canvas.drawText(ch, cx, effectiveBaselineY, basePaint)
+                                cx += basePaint.measureText(ch)
+                            }
+                            basePaint.color = defaultColor
+                        } else {
+                            val origColor = basePaint.color
+                            if (atom.colorArgb != null) {
+                                basePaint.color = adaptAuthoredForegroundForReaderBg(
+                                    atom.colorArgb!!,
+                                    readerBgArgb,
+                                    atom.inlineBgArgb,
+                                )
+                            }
+                            canvas.drawText(atom.text, textX, effectiveBaselineY, basePaint)
+                            if (atom.colorArgb != null) basePaint.color = origColor
                         }
-                        basePaint.color = defaultColor
-                    } else {
-                        val origColor = basePaint.color
-                        if (atom.colorArgb != null) basePaint.color = atom.colorArgb
-                        canvas.drawText(atom.text, effectiveX, effectiveBaselineY, basePaint)
-                        if (atom.colorArgb != null) basePaint.color = origColor
+                        if (rotationSave != null) canvas.restoreToCount(rotationSave)
                     }
                     if (scale != 1f) basePaint.textSize = baseSize
                 }
-                is com.morealm.app.domain.render.layout.InlineImage -> {
+                is com.morealm.epub.render.InlineImage -> {
                     val bmp = com.morealm.app.domain.render.ImageCache.get(atom.src, atom.width.toInt())
                     if (bmp != null) {
-                        val drawX = cell.contentLeft + cell.padding + atom.cellLocalX
-                        val drawY = pageOffsetY + line.lineTop + cell.contentTop + cell.padding +
-                            atom.cellLocalY
+                        val drawX = cell.contentLeft + cell.paddingLeft + atom.cellLocalX
+                        val drawY = pageOffsetY + line.lineTop + cell.contentTop + cell.paddingTop +
+                            cell.contentOffsetY + atom.cellLocalY
                         val scaleF = minOf(atom.width / bmp.width, atom.height / bmp.height)
                         val drawW = bmp.width * scaleF
                         val drawH = bmp.height * scaleF

@@ -12,6 +12,7 @@ import com.morealm.app.domain.tts.EdgeTtsEngine
 import com.morealm.app.domain.tts.HttpTtsEngine
 import com.morealm.app.domain.tts.SystemTtsEngine
 import com.morealm.app.domain.tts.TtsEngine
+import com.morealm.epub.render.WirePlainText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -128,12 +129,12 @@ class TtsEngineHost(
     private var paragraphIndex: Int = 0
 
     /**
-     * 当前段内字符偏移，用于句中续读（仿 Legado paragraphStartPos）。
+     * 当前段内字符偏移，用于句中续读（仿参照实现 paragraphStartPos）。
      * - SystemTtsEngine 批量路径下：onRangeStart 实时回写，pause 不清零；
      *   resume 时第一段切片 substring(paragraphStartPos) 后再入队。
      * - 段切换（onDone 推进 paragraphIndex）时复位为 0。
      * - 用户手动切上/下段（prevParagraph/nextParagraph）也复位为 0。
-     * - 这是 Legado 没做、MoRealm 新增的「真断点续读」能力。
+     * - 这是参照实现没做、MoRealm 新增的「真断点续读」能力。
      */
     private var paragraphStartPos: Int = 0
 
@@ -492,7 +493,12 @@ class TtsEngineHost(
                 chapterTitle = cmd.chapterTitle
                 coverUrl = cmd.coverUrl ?: coverUrl
 
-                // Legado-style single-source-of-truth: when the ViewModel hands
+                // Service 自加载 EPUB 章节时拿到的是 flatten wire，不经过 ReaderViewModel
+                // 的 cleanContentForTts。统一入口再投影一次，覆盖自动续章与通知栏切章；
+                // 对已经清洗过的正文以及 TXT / Web 内容是 no-op。
+                val readableContent = WirePlainText.project(cmd.content)
+
+                // 参照实现-style single-source-of-truth: when the ViewModel hands
                 // us authoritative paragraph offsets (computed from
                 // TextChapter.getParagraphs — the same data the renderer uses
                 // for `upPageAloudSpan`), slice [content] at those offsets
@@ -501,14 +507,16 @@ class TtsEngineHost(
                 // [paragraphIndex → chapterPosition] lookup never falls back to
                 // 0, which previously caused the highlight to freeze on the
                 // first paragraph whenever the two splitters disagreed.
-                val pos = cmd.paragraphPositions
+                // wire 投影改变字符坐标；结构化 EPUB 当前本就不提供 positions。若未来
+                // 某调用方误把两者同时传入，宁可退回纯文本顺序坐标，也不拿旧 offset 错切。
+                val pos = cmd.paragraphPositions?.takeIf { readableContent == cmd.content }
                 val sliceMode: String
                 if (pos != null && pos.isNotEmpty()) {
-                    paragraphs = paragraphsFromPositions(cmd.content, pos)
+                    paragraphs = paragraphsFromPositions(readableContent, pos)
                     paragraphPositions = pos
                     sliceMode = "fromPositions(${pos.size})"
                 } else {
-                    paragraphs = parseParagraphs(cmd.content)
+                    paragraphs = parseParagraphs(readableContent)
                     paragraphPositions = buildSequentialPositions(paragraphs)
                     sliceMode = "parseParagraphs"
                 }
@@ -647,14 +655,14 @@ class TtsEngineHost(
         }
         // 边界场景：当前已经在章首段（且不是从更后段一脚踩到首段），需要跨章。
         // 发 Event.PrevChapterToLast 让 ReaderViewModel 切上一章 + 续接到末段读。
-        // 用户体验对齐 Legado：在章首按"上一段"不会再卡死。
+        // 用户体验对齐参照实现：在章首按"上一段"不会再卡死。
         if (paragraphIndex == 0 && paragraphStartPos == 0) {
             AppLog.info("TtsHost", "prevParagraph: at chapter head → emit PrevChapterToLast")
             TtsEventBus.sendEvent(TtsEventBus.Event.PrevChapterToLast)
             return
         }
         // 跳过"全标点/空白/符号段"——按一次"上一段"应该落在真正有内容的段上，
-        // 而不是停在 ─── / *** / 等装饰段让用户以为按了没反应。仿 Legado prevP 的
+        // 而不是停在 ─── / *** / 等装饰段让用户以为按了没反应。仿参照实现 prevP 的
         // do-while 循环。最坏情况整章都是无声段（不太可能），止于 0 不无限退。
         var newIdx = paragraphIndex - 1
         while (newIdx >= 0 && paragraphs[newIdx].matches(AppPattern.notReadAloudRegex)) {
@@ -725,7 +733,7 @@ class TtsEngineHost(
 
     /**
      * 入口：按引擎类型分流。
-     * - [SystemTtsEngine]：走 [runBatchPlayback]（仿 Legado，一次性入队整章）。
+     * - [SystemTtsEngine]：走 [runBatchPlayback]（仿参照实现，一次性入队整章）。
      * - [EdgeTtsEngine] / 其他：走 [runStreamingPlayback]（callbackFlow 串行）。
      *
      * 之前的统一串行实现遇到「listener 被替换 / onDone 不触发」时整个 host 卡死
@@ -750,7 +758,7 @@ class TtsEngineHost(
     }
 
     /**
-     * 仿 Legado [TTSReadAloudService.play] 的批量入队播放。
+     * 仿参照实现 [TTSReadAloudService.play] 的批量入队播放。
      *
      * 流程：
      * 1. 把当前段及之后所有段全部规划成 utterance 列表（长段二次切句）。
@@ -762,7 +770,7 @@ class TtsEngineHost(
      *    在 await 处抛 CancellationException。
      *
      * 第一段如有 [paragraphStartPos] > 0（pause 时记录的句中位置），切片后再入队，
-     * 实现「真断点续读」——这是 Legado 没做但合理的扩展。
+     * 实现「真断点续读」——这是参照实现没做但合理的扩展。
      */
     private suspend fun runBatchPlayback(engine: SystemTtsEngine) {
         // 等引擎就绪
@@ -1170,7 +1178,7 @@ class TtsEngineHost(
     }
 
     /**
-     * 长段二次切句。Legado 没做这步——它的 contentList 来自排版后的 page.text，自带换行。
+     * 长段二次切句。参照实现没做这步——它的 contentList 来自排版后的 page.text，自带换行。
      * MoRealm 是按章节段 offset 切片，长段（200+ 字）整体扔给引擎会断句不自然。
      *
      * 切分点：。！？；和换行。保留分隔符在前一子句末尾。短于 [LONG_PARA_THRESHOLD]
@@ -1380,8 +1388,8 @@ class TtsEngineHost(
     }
 
     /**
-     * Plan C-equivalent for HttpTts —— 整章批量朗读路径，对齐 Legado
-     * [外部开源阅读器实现]。
+     * Plan C-equivalent for HttpTts —— 整章批量朗读路径，对齐参考实现的
+     * 整章批量下载并播放音频逻辑。
      *
      * 流程：
      * 1. 收集 [paragraphIndex, paragraphs.size) 中所有非空、非 skipRegex 的段。
@@ -1389,8 +1397,8 @@ class TtsEngineHost(
      *    边下边入队；onParagraphStart(localIdx) 把段进度回调上来 → 转换为
      *    paragraphIndex 真实坐标 → publishState 让阅读器高亮跟随。
      * 3. 全章一旦进入"正在播最后一段"阶段，启动 [preloadNextChapterJob] 后台
-     *    把下一章前 [HTTP_PRELOAD_NEXT_PARAGRAPHS] 段拉到磁盘缓存（与 Legado
-     *    HttpReadAloudService.kt:193-216 的 preDownloadAudios 思路一致）。
+     *    把下一章前 [HTTP_PRELOAD_NEXT_PARAGRAPHS] 段拉到磁盘缓存（与成熟开源
+     *    阅读器 HTTP 朗读的下一章音频预下载思路一致）。
      * 4. 完成后等 [WAIT_NEXT_CHAPTER_MS] 让 ReaderViewModel 推进章节。
      *
      * 失败处理：HttpTtsEngine 已经做了"连续 5 次失败抛 IOException"——这里只兜底
@@ -1480,7 +1488,7 @@ class TtsEngineHost(
      * 下一章正文回传，然后 host 调 engine 拉缓存。如果 ViewModel 不响应（比如
      * 阅读器已退出），preloadNextChapterJob 自然超时退出，不影响功能。
      *
-     * 当前**简化实现**：直接结束（占位）；ViewModel 桥接留作后续 PR。Legado 的
+     * 当前**简化实现**：直接结束（占位）；ViewModel 桥接留作后续 PR。参照实现的
      * preDownloadAudios 在同 service 内能直接拿 ReadBook.nextTextChapter，MoRealm
      * 的解耦架构需要新增一条事件桥，避免本次 PR 跨过 host/VM 边界改动太大。
      */
@@ -1773,16 +1781,8 @@ class TtsEngineHost(
     }
 
     /**
-     * 切换 system TTS 引擎包名 —— 不需要重启阅读器。
-     *
-     * 流程（持 controlMutex 串行化）：
-     * 1. 记录"切换前是否在朗读"。
-     * 2. cancelAndJoin speakJob → 旧 engine.stop() + shutdown()。
-     * 3. 新建 SystemTtsEngine 用新包名 initialize；voice/rate 也重新应用。
-     * 4. 之前在朗读则继续 speakLoop（从当前 paragraphIndex/StartPos 续读）。
-     *
-     * 仅当 [engineId] 当前是 "system" 时才有意义。"edge" 时该命令仅更新 prefs，
-     * 待用户切回 system 时新包名生效。
+     * 串行重建系统 TTS；等待新实例初始化成功后再恢复语速、音色与当前位置。
+     * 非 system 模式只保存包名，待用户切回时生效。
      */
     private fun rebindSystemEngine(newPkg: String) {
         scope.launch {
@@ -1804,6 +1804,12 @@ class TtsEngineHost(
                 // 直接调 ensureSystemTtsEngine 会再读一次 prefs；这里直接传新包名避免竞态
                 val fresh = SystemTtsEngine(context).also { it.initialize(enginePackage = newPkg.ifBlank { null }) }
                 systemTtsEngine = fresh
+                val initResult = fresh.awaitReadyResult()
+                if (initResult is SystemTtsEngine.InitResult.Failed) {
+                    publishState(playing = false)
+                    TtsEventBus.sendEvent(TtsEventBus.Event.Error(initResult.reason, canOpenSettings = true))
+                    return@withLock
+                }
                 clearEngineFatal() // 重新绑定了引擎实例，旧 fatal 不再适用
                 fresh.setSpeechRate(speed)
                 applyVoiceToEngine()
@@ -1982,7 +1988,7 @@ class TtsEngineHost(
          */
         private const val WAIT_NEXT_CHAPTER_MS = 2_000L
 
-        /** HttpTts 章节级预下载的段数上限（与 Legado preDownloadAudios 的 10 段对齐）。 */
+        /** HttpTts 章节级预下载的段数上限（与参照实现 preDownloadAudios 的 10 段对齐）。 */
         @Suppress("unused") // 在 [startHttpPreloadNextChapter] VM 桥接打通后会用到
         private const val HTTP_PRELOAD_NEXT_PARAGRAPHS = 10
 

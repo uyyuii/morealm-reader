@@ -22,6 +22,8 @@ class BookRepository @Inject constructor(
 ) {
     fun getAllBooks(): Flow<List<Book>> = bookDao.getAllBooks()
 
+    fun getReadingHistory(): Flow<List<Book>> = bookDao.getReadingHistory()
+
     /** Reset the "N 新" chapter-update badge — called when user opens the book. */
     suspend fun clearLastCheckCount(bookId: String) = bookDao.clearLastCheckCount(bookId)
 
@@ -79,6 +81,12 @@ class BookRepository @Inject constructor(
 
     suspend fun update(book: Book) = bookDao.update(book)
 
+    /** 显式加入 / 移出书架（只翻 inBookshelf 标志，不动其它字段）。 */
+    suspend fun setInBookshelf(id: String, inShelf: Boolean) = bookDao.setInBookshelf(id, inShelf)
+
+    /** 自定义 TXT 章节正则变更后调用：清指纹 → 下次打开强制重新分章（见 DAO 注释）。 */
+    suspend fun invalidateTxtChapterFingerprints() = bookDao.invalidateTxtChapterFingerprints()
+
     suspend fun delete(book: Book) = bookDao.delete(book)
 
     suspend fun deleteById(id: String) = bookDao.deleteById(id)
@@ -89,8 +97,16 @@ class BookRepository @Inject constructor(
     suspend fun searchBooks(keyword: String): List<Book> =
         bookDao.searchBooksSync(keyword)
 
-    suspend fun findByLocalPath(localPath: String): Book? =
-        bookDao.findByLocalPath(localPath)
+    suspend fun getLocalBookReferences() = bookDao.getLocalBookReferences()
+
+    suspend fun findByLocalPath(localPath: String): Book? {
+        bookDao.findByLocalPath(localPath)?.let { return it }
+        val key = com.morealm.app.domain.storage.LocalDocumentIdentity.key(android.net.Uri.parse(localPath))
+        val reference = bookDao.getLocalBookReferences().firstOrNull {
+            com.morealm.app.domain.storage.LocalDocumentIdentity.key(android.net.Uri.parse(it.localPath)) == key
+        } ?: return null
+        return getById(reference.id)
+    }
 
     suspend fun findByBookUrl(bookUrl: String, sourceUrl: String): Book? =
         bookDao.findByBookUrl(bookUrl, sourceUrl)
@@ -134,6 +150,6 @@ class BookRepository @Inject constructor(
     suspend fun getProgress(bookId: String): ReadProgress? =
         progressDao.getProgress(bookId)
 
-    suspend fun saveProgress(progress: ReadProgress) =
-        progressDao.save(progress)
+    suspend fun saveProgress(progress: ReadProgress, totalChapters: Int) =
+        progressDao.saveSnapshot(progress, totalChapters)
 }

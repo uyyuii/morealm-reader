@@ -34,7 +34,9 @@ class ThemeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    // encodeDefaults=true：format/version 判别符是默认值字段，encodeDefaults=false
+    // 会把它们从导出 JSON 吞掉，导致自家 bundle 导不回来（与排版预设同根，2026-07-28）。
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /**
      * 主题导入提示流 —— ViewModel 向 UI 单向广播一次性 toast 消息。replay=0 保证只送给
@@ -42,7 +44,7 @@ class ThemeViewModel @Inject constructor(
      *
      * 内容场景：
      *   - "已导入主题：XXX" — 普通成功
-     *   - "检测到这是 Legado 阅读样式配置..." — ReadConfig 命中、配上 inaccessibleBgPaths 数量提示
+     *   - "检测到这是参照实现阅读样式配置..." — ReadConfig 命中、配上 inaccessibleBgPaths 数量提示
      *   - "主题导入失败：XXX" — 解析报错
      */
     private val _importMessage = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 4)
@@ -208,13 +210,13 @@ class ThemeViewModel @Inject constructor(
         }
     }
 
-    fun importLegadoTheme(jsonStr: String) {
+    fun importLegacyTheme(jsonStr: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val trimmed = jsonStr.trim()
                 if (trimmed.startsWith("[")) {
-                    // Array of Legado themes — import all, activate the first
-                    val themes = themeRepo.importLegadoThemes(trimmed)
+                    // Array of 参照实现 themes — import all, activate the first
+                    val themes = themeRepo.importLegacyThemes(trimmed)
                     if (themes.isNotEmpty()) {
                         themeRepo.activateTheme(themes.first().id)
                         _importMessage.emit("已导入 ${themes.size} 个主题")
@@ -222,22 +224,22 @@ class ThemeViewModel @Inject constructor(
                         _importMessage.emit("主题列表为空")
                     }
                 } else {
-                    when (val result = themeRepo.importLegadoTheme(trimmed)) {
-                        is ThemeRepository.LegadoImportResult.ThemeImported ->
+                    when (val result = themeRepo.importLegacyTheme(trimmed)) {
+                        is ThemeRepository.LegacyImportResult.ThemeImported ->
                             _importMessage.emit("已导入主题：${result.theme.name}")
-                        is ThemeRepository.LegadoImportResult.ReadConfigImported -> {
+                        is ThemeRepository.LegacyImportResult.ReadConfigImported -> {
                             val base = "检测到「阅读样式配置」（非主题色配置），已转换为${result.themes.size}个主题（日 + 夜）"
                             val msg = if (result.inaccessibleBgPaths.isNotEmpty()) {
-                                "$base；${result.inaccessibleBgPaths.size} 张背景图在 Legado 沙盒内无法访问，背景色继续使用"
+                                "$base；${result.inaccessibleBgPaths.size} 张背景图在 原应用沙盒内无法访问，背景色继续使用"
                             } else base
                             _importMessage.emit(msg)
                         }
-                        is ThemeRepository.LegadoImportResult.Failed ->
+                        is ThemeRepository.LegacyImportResult.Failed ->
                             _importMessage.emit("主题导入失败：${result.message}")
                     }
                 }
             } catch (e: Exception) {
-                AppLog.error("Theme", "Failed to import Legado theme", e)
+                AppLog.error("Theme", "Failed to import Legacy theme", e)
                 _importMessage.emit("主题导入失败：${e.message ?: e::class.simpleName}")
             }
         }
@@ -296,7 +298,7 @@ class ThemeViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // 用 bundle 信封包一层并打上 format/version 标识。这样以后 import 端
-                // 不必再用「字段名嗅探」（"themeName" → Legado / "name" → MoRealm）
+                // 不必再用「字段名嗅探」（"themeName" → 参照实现 / "name" → MoRealm）
                 // 这种脆弱的方式做识别，新增字段也不会触发误判。旧版无 format 字段
                 // 的导出仍然兼容（importThemeFromUri 走 fallback 分支）。
                 val bundle = MoRealmThemeBundle(
@@ -343,8 +345,8 @@ class ThemeViewModel @Inject constructor(
      *
      *  Format detection priority:
      *    1. JsonObject with `format == "morealm-theme"` → new MoRealm bundle
-     *    2. JsonObject with `themeName` field → Legado single
-     *    3. JsonArray whose first element has `themeName` → Legado array
+     *    2. JsonObject with `themeName` field → 参照实现 single
+     *    3. JsonArray whose first element has `themeName` → 参照实现 array
      *    4. Otherwise → legacy MoRealm single (raw `ThemeExportData`)
      *
      *  Step 1 is preferred because string-field sniffing (steps 2/3/4) breaks
@@ -359,8 +361,11 @@ class ThemeViewModel @Inject constructor(
                 val parsed = runCatching { json.parseToJsonElement(trimmed) }.getOrNull()
 
                 // Path 1: new MoRealm bundle with explicit format marker.
+                // 旧版导出（encodeDefaults=false 年代）format 被吞只剩 {"themes":[...]}——
+                // 含 themes 键也按 bundle 解，否则会掉进 Path 4 被解成全默认空主题。
                 if (parsed is JsonObject &&
-                    parsed["format"]?.jsonPrimitive?.contentOrNull == MoRealmThemeBundle.FORMAT
+                    (parsed["format"]?.jsonPrimitive?.contentOrNull == MoRealmThemeBundle.FORMAT ||
+                        (!parsed.containsKey("format") && parsed.containsKey("themes")))
                 ) {
                     val bundle = json.decodeFromString(
                         MoRealmThemeBundle.serializer(), trimmed
@@ -375,47 +380,47 @@ class ThemeViewModel @Inject constructor(
                     return@launch
                 }
 
-                // Path 2/3: Legado format — array or single object with themeName.
-                val isLegadoArray = parsed is JsonArray &&
+                // Path 2/3: 参照实现 format — array or single object with themeName.
+                val isLegacyArray = parsed is JsonArray &&
                     (parsed.firstOrNull() as? JsonObject)?.containsKey("themeName") == true
-                val isLegadoSingle = parsed is JsonObject && parsed.containsKey("themeName")
-                if (isLegadoArray || isLegadoSingle) {
-                    if (isLegadoArray) {
-                        val themes = themeRepo.importLegadoThemes(trimmed)
+                val isLegacySingle = parsed is JsonObject && parsed.containsKey("themeName")
+                if (isLegacyArray || isLegacySingle) {
+                    if (isLegacyArray) {
+                        val themes = themeRepo.importLegacyThemes(trimmed)
                         themes.firstOrNull()?.let { themeRepo.activateTheme(it.id) }
                         _importMessage.emit("已导入 ${themes.size} 个主题")
                     } else {
-                        when (val res = themeRepo.importLegadoTheme(trimmed)) {
-                            is ThemeRepository.LegadoImportResult.ThemeImported ->
+                        when (val res = themeRepo.importLegacyTheme(trimmed)) {
+                            is ThemeRepository.LegacyImportResult.ThemeImported ->
                                 _importMessage.emit("已导入主题：${res.theme.name}")
-                            is ThemeRepository.LegadoImportResult.ReadConfigImported ->
+                            is ThemeRepository.LegacyImportResult.ReadConfigImported ->
                                 _importMessage.emit(readConfigImportedMessage(res))
-                            is ThemeRepository.LegadoImportResult.Failed ->
+                            is ThemeRepository.LegacyImportResult.Failed ->
                                 _importMessage.emit("主题导入失败：${res.message}")
                         }
                     }
-                    AppLog.info("Theme", "Imported Legado themes")
+                    AppLog.info("Theme", "Imported Legacy themes")
                     return@launch
                 }
 
-                // Path 3.5: Legado **阅读样式配置**（ReadBookConfig.Config，含 bgStr / textColor /
+                // Path 3.5: 参照实现 **阅读样式配置**（ReadBookConfig.Config，含 bgStr / textColor /
                 // lineSpacingExtra 等字段）。与 ThemeConfig schema 完全不同 ——
-                // 用户从 Legado 的 阅读 → 设置 → 阅读样式 → 导出 拿到的就是这种 JSON。
+                // 用户从参照实现的 阅读 → 设置 → 阅读样式 → 导出 拿到的就是这种 JSON。
                 // 之前没有专门分支会被 Path 4 ThemeExportData 接管，反序列化所有字段拿默认值，
-                // 导致主题颜色全异常。这里识别后走 ThemeRepository.importLegadoTheme 的 ReadConfig 分支。
-                val isLegadoReadConfig = parsed is JsonObject &&
+                // 导致主题颜色全异常。这里识别后走 ThemeRepository.import参照实现Theme 的 ReadConfig 分支。
+                val isLegacyReadConfig = parsed is JsonObject &&
                     (parsed.containsKey("bgStr") || parsed.containsKey("textColor")) &&
                     parsed.containsKey("lineSpacingExtra")
-                if (isLegadoReadConfig) {
-                    when (val res = themeRepo.importLegadoTheme(trimmed)) {
-                        is ThemeRepository.LegadoImportResult.ReadConfigImported ->
+                if (isLegacyReadConfig) {
+                    when (val res = themeRepo.importLegacyTheme(trimmed)) {
+                        is ThemeRepository.LegacyImportResult.ReadConfigImported ->
                             _importMessage.emit(readConfigImportedMessage(res))
-                        is ThemeRepository.LegadoImportResult.ThemeImported ->
+                        is ThemeRepository.LegacyImportResult.ThemeImported ->
                             _importMessage.emit("已导入主题：${res.theme.name}")
-                        is ThemeRepository.LegadoImportResult.Failed ->
+                        is ThemeRepository.LegacyImportResult.Failed ->
                             _importMessage.emit("阅读样式解析失败：${res.message}")
                     }
-                    AppLog.info("Theme", "Imported Legado ReadConfig")
+                    AppLog.info("Theme", "Imported Legacy ReadConfig")
                     return@launch
                 }
 
@@ -437,18 +442,18 @@ class ThemeViewModel @Inject constructor(
     /** ReadConfig 导入成功的 toast 文案 —— 把「日 + 夜分别创建了 2 个主题」和「N 张沙盒
      *  背景图无法读」两件事拼一句话说清楚。 */
     private fun readConfigImportedMessage(
-        res: ThemeRepository.LegadoImportResult.ReadConfigImported,
+        res: ThemeRepository.LegacyImportResult.ReadConfigImported,
     ): String {
         val base = "检测到「阅读样式配置」（非主题色配置），已转换为 ${res.themes.size} 个主题（日 + 夜）"
         return if (res.inaccessibleBgPaths.isNotEmpty()) {
-            "$base；${res.inaccessibleBgPaths.size} 张背景图在 Legado 沙盒中无法访问，背景色继续使用"
+            "$base；${res.inaccessibleBgPaths.size} 张背景图在 原应用沙盒中无法访问，背景色继续使用"
         } else base
     }
 }
 
 /** Stable id for re-imports — same source name produces the same id, so
  *  re-importing an updated copy *upserts* instead of stacking duplicates.
- *  Matches Legado's behavior (`addConfig` replaces by themeName). Earlier
+ *  Matches 参照实现 behavior (`addConfig` replaces by themeName). Earlier
  *  versions appended `System.currentTimeMillis()` here, which let stale
  *  copies pile up in the database — that's been removed. */
 private fun ThemeExportData.toEntity(): ThemeEntity = ThemeEntity(

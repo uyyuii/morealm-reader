@@ -38,8 +38,8 @@ data class ThemeEntity(
     val readerBackground: String = "#FF0A0A0F",
     val readerTextColor: String = "#FFEDEDEF",
 
-    // Background image support
-    val backgroundImageUri: String? = null,   // SAF URI to background image
+    // 阅读配色组背景图：与 readerBackground / readerTextColor 同步切换。
+    val backgroundImageUri: String? = null,   // SAF/file/http URI；null = 纯色背景
     val transparentBars: Boolean = false,     // Make primary/bottom bar transparent for full image coverage
 
     // Optional reader CSS bundled with the theme. Reader style CSS can still override it.
@@ -47,28 +47,28 @@ data class ThemeEntity(
 )
 
 /**
- * Legado ThemeConfig.Config compatible format for import/export.
+ * 参照实现 ThemeConfig.Config compatible format for import/export.
  *
- * Mirrors `外部开源阅读器实现` 1:1; field names
- * must match Legado's GSON output. Optional fields (`transparentNavBar`,
+ * 对齐通用主题配置结构; field names
+ * must match the imported GSON output. Optional fields (`transparentNavBar`,
  * `backgroundImgPath`, `backgroundImgBlur`) are accepted but only the first
  * two map onto MoRealm — `backgroundImgBlur` has no equivalent and is
  * dropped on import. `customCss` is a MoRealm-only extension.
  *
  * Color derivation (`toThemeEntity`):
  *  - `onBackgroundColor` is chosen by *background luminance*, not the
- *    `isNightTheme` flag — Legado users sometimes mark a paper-tone theme
+ *    `isNightTheme` flag — 参照实现 users sometimes mark a paper-tone theme
  *    `isNightTheme=false` with a near-black background, or vice versa.
  *  - `surfaceColor` shifts the background luminance ±4% so cards/sheets get
  *    a faint elevation shadow (matches the layered look in BuiltinThemes).
- *  - `transparentBars` mirrors Legado's `transparentNavBar`.
+ *  - `transparentBars` mirrors 参照实现 `transparentNavBar`.
  *  - `backgroundImageUri` is set to `backgroundImgPath` *only if it's an
  *    http/https URL*. Local absolute paths from another device are useless
  *    and are dropped. ThemeRepository later resolves http URLs to local
  *    `file://` URIs.
  */
 @Serializable
-data class LegadoThemeConfig(
+data class LegacyThemeConfig(
     val themeName: String = "",
     val isNightTheme: Boolean = false,
     val primaryColor: String = "#ff000000",
@@ -94,7 +94,7 @@ data class LegadoThemeConfig(
         return ThemeEntity(
             id = "legado_${themeName.hashCode()}",
             name = themeName,
-            author = "Legado Import",
+            author = "备份导入",
             isBuiltin = false,
             isNightTheme = isNightTheme,
             primaryColor = primaryColor,
@@ -112,7 +112,7 @@ data class LegadoThemeConfig(
     }
 }
 
-// region Color helpers — used by Legado import to derive surface/onBackground
+// region Color helpers — used by 参照实现 import to derive surface/onBackground
 //        from a single backgroundColor instead of treating them as identical.
 //        Kept private to this file; if these prove useful elsewhere lift them
 //        into a dedicated ColorUtils. Do not export the hex parser without
@@ -149,23 +149,23 @@ private fun argbToHex(argb: Int): String =
 // endregion
 
 /**
- * Legado 「阅读样式配置」（ReadBookConfig.Config）的导入数据类 —— 与 [LegadoThemeConfig]
- * （app 主题色）schema 完全不同。用户从 Legado 设置 → 阅读样式 → 导出得到的就是这种 JSON：
+ * 参照实现「阅读样式配置」（ReadBookConfig.Config）的导入数据类 —— 与 [参照实现ThemeConfig]
+ * （app 主题色）schema 完全不同。用户从参照实现设置 → 阅读样式 → 导出得到的就是这种 JSON：
  * 顶层字段 `bgStr` / `textColor` / `lineSpacingExtra` / `paragraphIndent` / `tipColor` 等，
  * 描述的是「阅读器排版（字号、行距、缩进、padding）+ 日夜各一份的文本色和背景」。
  *
- * MoRealm 把 Legado ReadConfig 映射成「日 + 夜 两个 MoRealm 主题」：
+ * MoRealm 把参照实现 ReadConfig 映射成「日 + 夜 两个 MoRealm 主题」：
  *   - 白天主题：textColor + textAccentColor + bgStr → readerBackground / readerTextColor / accent
  *   - 夜间主题：textColorNight + textAccentColorNight + bgStrNight → 同上
  *
  * 已知限制 — 用 toast 提醒用户：
- *   - `bgStr` 是 Legado 沙盒绝对路径（/storage/emulated/0/Android/data/外部开源阅读器实现）
+ *   - `bgStr` 是第三方阅读器沙盒路径（指向其私有 Android/data 目录的绝对路径）
  *     在 Android 11+ 上 MoRealm 不能跨包访问，此时降级到背景色 = `bgStr` 颜色解析失败兜底白底
  *   - 字号/行距/缩进/padding 这些归 ReaderStyle 而非 ThemeEntity，本路径不消费
  *     （要做也可以做，但当前仅修「主题解析报错」P0 痛点）
  */
 @kotlinx.serialization.Serializable
-data class LegadoReadConfig(
+data class LegacyReadConfig(
     val name: String = "",
     /** 白天背景：可能是 `#RRGGBB` 颜色 或 文件绝对路径（看 [bgType]）。 */
     val bgStr: String = "#EEEEEE",
@@ -185,15 +185,15 @@ data class LegadoReadConfig(
 )
 
 /**
- * 把一份 Legado ReadConfig 拆成两个 MoRealm 主题（白天 + 夜间）。返回的 entity 还没做
+ * 把一份参照实现 ReadConfig 拆成两个 MoRealm 主题（白天 + 夜间）。返回的 entity 还没做
  * 「绝对路径 bgStr → file:// resolve」—— 那一步在 [com.morealm.app.domain.repository.ThemeRepository]
  * 里做，因为需要 Context 访问 filesDir。
  *
  * inaccessibleBgPaths 是 out 参数：调用方传一个 MutableList，本函数把无法直接当颜色解析
- * 也无法当 file:// uri 用的路径（Legado 沙盒路径）追加进去，让上层 toast 一次性告知用户。
+ * 也无法当 file:// uri 用的路径（参照实现沙盒路径）追加进去，让上层 toast 一次性告知用户。
  */
-fun LegadoReadConfig.toThemeEntities(inaccessibleBgPaths: MutableList<String>): Pair<ThemeEntity, ThemeEntity> {
-    val baseName = name.ifBlank { "Legado 阅读样式" }
+fun LegacyReadConfig.toThemeEntities(inaccessibleBgPaths: MutableList<String>): Pair<ThemeEntity, ThemeEntity> {
+    val baseName = name.ifBlank { "兼容阅读样式" }
     return buildVariant(baseName, isNight = false, inaccessibleBgPaths) to
         buildVariant(baseName, isNight = true, inaccessibleBgPaths)
 }
@@ -210,7 +210,7 @@ fun LegadoReadConfig.toThemeEntities(inaccessibleBgPaths: MutableList<String>): 
  * textAccentColor；bgArgb 如果是颜色字串就用它派生 surface（±4% 亮度）和 isNightTheme（按
  * 亮度判定），否则参考字面 isNight 标记。
  */
-private fun LegadoReadConfig.buildVariant(
+private fun LegacyReadConfig.buildVariant(
     baseName: String,
     isNight: Boolean,
     inaccessibleBgPaths: MutableList<String>,
@@ -236,11 +236,13 @@ private fun LegadoReadConfig.buildVariant(
     val surfaceHex = surfaceArgb?.let(::argbToHex) ?: bgHex
 
     val suffix = if (isNight) "夜" else "日"
-    val themeId = "legado_read_${(baseName + suffix).hashCode()}"
+    // Keep the historical import identity even when its display label changes.
+    val identityName = name.ifBlank { "Legado 阅读样式" }
+    val themeId = "legado_read_${(identityName + suffix).hashCode()}"
     return ThemeEntity(
         id = themeId,
         name = "$baseName · $suffix",
-        author = "Legado Import",
+        author = "备份导入",
         isBuiltin = false,
         isNightTheme = isNight,
         primaryColor = accentHex,

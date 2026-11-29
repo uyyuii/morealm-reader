@@ -2,6 +2,7 @@ package com.morealm.app.domain.render
 
 import android.graphics.BitmapFactory
 import android.graphics.Paint.FontMetrics
+import android.graphics.Rect
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -11,9 +12,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import com.morealm.app.core.log.AppLog
 import com.morealm.app.core.text.AppPattern
 import com.morealm.epub.compat.BlockStyle
 import com.morealm.epub.compat.StructuredChapterContent
+import com.morealm.epub.layout.ZhLayout
 import kotlin.math.roundToInt
 
 /**
@@ -120,7 +123,7 @@ class ChapterProvider(
     }
 
     /**
-     * 异步流式排版 — 参考 Legado TextChapterLayout。
+     * 异步流式排版 — 参考参照实现 TextChapterLayout。
      * 排完一页立即通过 Channel 发送，UI 可以立即显示第一页，无需等待整章排完。
      *
      * @param scope 协程作用域，用于启动排版协程
@@ -253,10 +256,10 @@ class ChapterProvider(
             it.startsWith("<") && (it.contains("<p") || it.contains("<div") || it.contains("<img"))
         } || content.contains(StructuredChapterContent.BLOCK_STYLE_MARKER)
         val rawParagraphs = if (isHtml) parseHtmlParagraphs(content) else {
-            content.lines().mapNotNull { normalizeParagraph(it)?.let(::LayoutParagraph) }
+            parsePlainTextParagraphs(content)
         }
-        // EPUB 章首常有正文级 h1-h6 章节标题段（如《某 EPUB》的
-        // `<h2 class="head1">第一章</h2><h2 class="head">惊蛰</h2>`）。ChapterProvider
+        // EPUB 章首常有正文级 h1-h6 章节标题段（典型形如
+        // `<h2 class="head1">第一章</h2><h2 class="head">小节名</h2>`）。ChapterProvider
         // 下面会用 chapter.title 自画一份「chapter num 小字 + 主标题大字 + 装饰横线」
         // 的好看标题块——这是我们刻意保留的视觉亮点；如果正文 h 段再渲染一次就是双份。
         //
@@ -341,6 +344,15 @@ class ChapterProvider(
             // 不再继续排版下一段。配合 finalizePage 的检查双层防御。
             cancelCheck?.invoke()
             val para = paragraph.text
+            if (paragraph.isBlankSeparator) {
+                // 空行分隔段：占一行正文高的留白，不产字、不占 cp。仅页中生效——
+                // 本页还没有任何行（页首）时吞掉，翻页后顶部悬空行没有排版意义
+                // （传统排版规则同款）；落在页尾溢出时由下一段的翻页逻辑自然吃掉。
+                if (textPages.last().lines.isNotEmpty()) {
+                    durY += contentPaintTextHeight
+                }
+                continue
+            }
             if (paragraph.isChapterTitle) {
                 if (textPages.last().lines.isNotEmpty()) {
                     durY += titleTopSpacing.coerceAtLeast(paragraphSpacing).toFloat()
@@ -496,8 +508,11 @@ class ChapterProvider(
         // 调大间距会让一页字数下降（charsPerColumn / columnsPerPage 都减小），
         // 章节总页数同比上升。但「读起来不挤」远比「页数少」对竖排体验更重要。
         // 用户如果觉得太松，可以反过来调小这两个常数；目前没暴露设置项。
-        val charYStep: Float = contentPaint.textSize * 1.5f
-        val columnXStep: Float = contentPaint.textSize * 1.7f
+        // 竖排沿用阅读设置的语义：letterSpacing 控制列内字距，lineHeight 控制列间距。
+        // 两者都按字号换算，字号变化后几何同比例重排，不再依赖固定 1.5/1.7 常量。
+        val charYStep: Float = contentPaint.textSize *
+            (1f + contentPaint.letterSpacing).coerceIn(0.8f, 2f)
+        val columnXStep: Float = contentPaint.textSize * lineSpacingExtra.coerceIn(1f, 3f)
         val charsPerColumn: Int = (visibleHeight / charYStep).toInt().coerceAtLeast(1)
         val columnsPerPage: Int = (visibleWidth / columnXStep).toInt().coerceAtLeast(1)
         val pageWidth: Float = viewWidth.toFloat()
@@ -528,7 +543,7 @@ class ChapterProvider(
             it.startsWith("<") && (it.contains("<p") || it.contains("<div") || it.contains("<img"))
         } || content.contains(StructuredChapterContent.BLOCK_STYLE_MARKER)
         val rawParagraphs = if (isHtml) parseHtmlParagraphs(content) else {
-            content.lines().mapNotNull { normalizeParagraph(it)?.let(::LayoutParagraph) }
+            parsePlainTextParagraphs(content)
         }
         // 与横排 layoutInternal 同款：剥掉所有正文 h 标题段 + 剥掉拆段普通 <p> 形式的
         // 重复 title 文本。详细思路见横排同步注释。
@@ -630,6 +645,9 @@ class ChapterProvider(
         // ── 正文段落 ──
         for (paragraph in paragraphs) {
             cancelCheck?.invoke()
+            // 空行分隔段：竖排暂不表达（空列的 x 定位与 page.addLine 语义耦合，
+            // 风险大于收益），维持跳过 = 旧行为。横排已渲染成一行高留白。
+            if (paragraph.isBlankSeparator) continue
             paragraphNum++
             // 段首加 paragraphIndent（"　　"两个全角空格）——竖排里就是
             // 列顶部留两格空白，跟横排"行首缩进"等价的视觉暗示。chapterTitle 段不加。
@@ -788,21 +806,66 @@ class ChapterProvider(
         var absStartX = x
         val widthsArray = allocateFloatArray(text.length, floatArray)
         textPaint.getTextWidths(text, widthsArray)
-        val layout = if (useZhLayout) {
+        // ZhLayout 纯化后不再是 android.text.Layout 子类，不能与 StaticLayout 共用多态 layout
+        // 变量（两分支 LUB 退化成 Any）。改为从各分支抽出 lineCount + 取行 lambda，下方按它们迭代。
+        val lineCount: Int
+        val lineStartOf: (Int) -> Int
+        val lineEndOf: (Int) -> Int
+        if (useZhLayout) {
             val (words, widths) = measureTextSplit(text, widthsArray)
-            val indentSize = if (isFirstLine) paragraphIndent.length else 0
-            ZhLayout(text, textPaint, visibleWidth, words, widths, indentSize)
+            // indentSize 语义 = words 前 N 个字符是缩进空格（正文 text 自带「　　」前缀，
+            // addCharsToLineFirst 会剥掉重画）。标题 text 无前缀，谎报会让 ZhLayout 压缩
+            // 回退的搜索下界错位 —— 标题一律 0。
+            val indentSize = if (isFirstLine && !isTitle) paragraphIndent.length else 0
+            // 标题行走 Natural 直排，没有正文 justify 均摊那层「压回行宽」的兜底；末字
+            // 字形视觉边界超出 advance 时（大字号下常见），断行预算若只看 advance，字会
+            // 被 Canvas clip 裁掉右半。把正向溢出计入 ZhLayout 候选行末（与滚动引擎
+            // emitTitleParagraph 同款语义）。只测标题——字数少，逐字 getTextBounds 成本
+            // 可忽略；正文行由 justify 压回行宽，维持原状不测。
+            val titleOverhangs: List<Float> = if (isTitle) {
+                val bounds = Rect()
+                List(words.size) { i ->
+                    val w = words[i]
+                    if (w.isEmpty()) 0f else {
+                        textPaint.getTextBounds(w, 0, w.length, bounds)
+                        (bounds.right - widths[i]).coerceAtLeast(0f)
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            val zh = ZhLayout(
+                visibleWidth, words, widths, indentSize, cjkFullCharWidth(textPaint),
+                rightOverhangs = titleOverhangs,
+            )
+            lineCount = zh.lineCount
+            lineStartOf = zh::getLineStart
+            lineEndOf = zh::getLineEnd
+            if (isTitle) {
+                // 标题截字排查日志：行数 / 每行宽 vs 可用宽 / paint 字号。每章仅标题块
+                // 两三条，常驻成本可忽略；真机复现「末字截半」时以此定位断行预算。
+                val lineWidthsDump = (0 until lineCount).joinToString { zh.getLineWidth(it).toInt().toString() }
+                AppLog.info(
+                    "TitleLayout",
+                    "title='${text.take(24)}' lines=$lineCount lineW=[$lineWidthsDump] " +
+                        "visW=$visibleWidth textSize=${textPaint.textSize} " +
+                        "overhangMax=${titleOverhangs.maxOrNull() ?: 0f}",
+                )
+            }
         } else {
-            StaticLayout(text, textPaint, visibleWidth, Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true)
+            val sl = StaticLayout(text, textPaint, visibleWidth, Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true)
+            lineCount = sl.lineCount
+            lineStartOf = sl::getLineStart
+            lineEndOf = sl::getLineEnd
         }
         var durY = when {
             emptyContent && textPages.size == 1 -> {
                 val textPage = textPages.last()
                 if (textPage.lineSize == 0) {
-                    val ty = (visibleHeight - layout.lineCount * textHeight) / 2
+                    val ty = (visibleHeight - lineCount * textHeight) / 2
                     if (ty > titleTopSpacing) ty else titleTopSpacing.toFloat()
                 } else {
-                    var textLayoutHeight = layout.lineCount * textHeight
+                    var textLayoutHeight = lineCount * textHeight
                     val firstLine = textPage.getLine(0)
                     if (firstLine.lineTop < textLayoutHeight + titleTopSpacing) {
                         textLayoutHeight = firstLine.lineTop - titleTopSpacing
@@ -820,7 +883,7 @@ class ChapterProvider(
             else -> y
         }
 
-        for (lineIndex in 0 until layout.lineCount) {
+        for (lineIndex in 0 until lineCount) {
             val textLine = TextLine(isTitle = isTitle, isChapterNum = isChapterNum, blockStyle = blockStyle)
             if (durY + textHeight > visibleHeight) {
                 val textPage = textPages.last()
@@ -837,19 +900,19 @@ class ChapterProvider(
                 if (textPage.height < durY) textPage.height = durY
                 durY = 0f
             }
-            val lineStart = layout.getLineStart(lineIndex)
-            val lineEnd = layout.getLineEnd(lineIndex)
+            val lineStart = lineStartOf(lineIndex)
+            val lineEnd = lineEndOf(lineIndex)
             val lineText = text.substring(lineStart, lineEnd)
             val (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
             val desiredWidth = widths.sum()
             when {
-                lineIndex == 0 && layout.lineCount > 1 && !isTitle && isFirstLine -> {
+                lineIndex == 0 && lineCount > 1 && !isTitle && isFirstLine -> {
                     textLine.text = lineText
                     addCharsToLineFirst(
                         absStartX, textLine, words, desiredWidth, widths,
                     )
                 }
-                lineIndex == layout.lineCount - 1 -> {
+                lineIndex == lineCount - 1 -> {
                     textLine.text = lineText
                     val startXOffset = computeTitleStartXOffset(
                         isTitle, forceLeftTitle, isVolumeTitle, emptyContent, isChapterNum,
@@ -1108,8 +1171,8 @@ class ChapterProvider(
         val markedHtml = html
             .replace(chapterNumOpenRegex, "\n$chapterTitleMarker$chapterNumMarker")
             .replace(chapterSubOpenRegex, "\n$chapterTitleMarker$chapterSubMarker")
-            // 兼容 EPUB 用 h1-h6 表达章节大小标题：某 EPUB EPUB 的
-            // `<h2 class="head1">第一章</h2><h2 class="head">惊蛰</h2>` 走这条。
+            // 兼容 EPUB 用 h1-h6 表达章节大小标题：典型如
+            // `<h2 class="head1">第一章</h2><h2 class="head">小节名</h2>` 走这条。
             // 不细分 head1/head（class 名因 EPUB 作者而异），统一标 chapterTitle —
             // 真章节标题与 chapter.title 通常匹配，contentProvidesChapterTitle 会
             // 检测并跳过 ChapterProvider 自画的标题块。
@@ -1162,6 +1225,31 @@ class ChapterProvider(
                     }
                 }
                 else -> normalizeParagraph(line)?.let(::LayoutParagraph)
+            }
+        }
+    }
+
+    /**
+     * 纯文本（TXT / 无 HTML 标记内容）→ 段落列表。
+     *
+     * 历史 bug（用户 2026-07-07 报告）：空行经 [normalizeParagraph] 返回 null 被
+     * mapNotNull 静默丢弃 → `1\n\n2` 渲染成两段无缝衔接，[collapseBlankLines]
+     * "压成单个空行保留段落分隔"的设计在渲染端断链。现在「连续 N 个空行」折叠成
+     * 1 个 [LayoutParagraph.isBlankSeparator] 段；首部空行仍丢（页首留白无语义），
+     * 尾部空行天然丢（pendingBlank 不落地）。
+     */
+    private fun parsePlainTextParagraphs(content: String): List<LayoutParagraph> = buildList {
+        var pendingBlank = false
+        for (line in content.lines()) {
+            val norm = normalizeParagraph(line)
+            if (norm == null) {
+                pendingBlank = isNotEmpty()
+            } else {
+                if (pendingBlank) {
+                    add(LayoutParagraph("", isBlankSeparator = true))
+                    pendingBlank = false
+                }
+                add(LayoutParagraph(norm))
             }
         }
     }
@@ -1231,6 +1319,13 @@ class ChapterProvider(
         val isChapterNum: Boolean = false,
         val isChapterSubTitle: Boolean = false,
         /**
+         * 空行分隔段：TXT 正文里作者用空行表达的场景转换 / 诗节分隔。
+         * [parsePlainTextParagraphs] 把「连续 N 个空行」折叠成 1 个此类段；横排布局
+         * 渲染成一行高留白（页首自动吞掉）、不产字不占 cp。HTML/EPUB 分支永不产生
+         * （<p>&#160;</p> 假空段仍按原样丢弃，见 [normalizeParagraph] 注释）。
+         */
+        val isBlankSeparator: Boolean = false,
+        /**
          * **P3-5b Phase 3**：CSS box 装饰（圆角背景 / 边框）。由 [parseHtmlParagraphs]
          * 处理 `__MOREALM_BLOCK_STYLE__` inline marker 后填，[setTypeText] 创建 TextLine
          * 时复制到 [TextLine.blockStyle]。
@@ -1263,8 +1358,8 @@ class ChapterProvider(
         private const val chapterSubMarker = "__MOREALM_CHAPTER_SUB__"
         private val chapterNumOpenRegex = Regex("<div\\s+class=[\"']chapter-num[\"']\\s*>", RegexOption.IGNORE_CASE)
         private val chapterSubOpenRegex = Regex("<div\\s+class=[\"']chapter-sub[\"']\\s*>", RegexOption.IGNORE_CASE)
-        // h1-h6 通用章标题识别：覆盖 EPUB 用 `<h2 class="head1">第一章</h2><h2 class="head">惊蛰</h2>`
-        // 这种结构作章节大小标题的写法（如《某 EPUB》），避免 ChapterProvider 自画一遍标题块
+        // h1-h6 通用章标题识别：覆盖 EPUB 用 `<h2 class="head1">第一章</h2><h2 class="head">小节名</h2>`
+        // 这种结构作章节大小标题的写法（部分 EPUB），避免 ChapterProvider 自画一遍标题块
         // 后正文里 h2 文本再渲染一遍 → 双份标题。
         private val hTagOpenRegex = Regex("<h[1-6](?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
         private val hTagCloseRegex = Regex("</h[1-6]>", RegexOption.IGNORE_CASE)

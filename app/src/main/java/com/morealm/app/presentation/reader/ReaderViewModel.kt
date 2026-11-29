@@ -2,11 +2,11 @@ package com.morealm.app.presentation.reader
 
 import android.content.Context
 import android.net.Uri
-import android.widget.Toast
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.morealm.app.domain.entity.Book
+import com.morealm.app.domain.entity.BookFormat
 import com.morealm.app.domain.entity.BookSource
 import com.morealm.app.domain.entity.Bookmark
 import com.morealm.app.domain.entity.BookChapter
@@ -15,7 +15,12 @@ import com.morealm.app.domain.repository.BookRepository
 import com.morealm.app.domain.repository.BookmarkRepository
 import com.morealm.app.domain.repository.ReadStatsRepository
 import com.morealm.app.domain.repository.ReplaceRuleRepository
+import com.morealm.app.domain.repository.SearchRepository
 import com.morealm.app.domain.repository.SourceRepository
+import com.morealm.app.presentation.source.ChangeSourceCandidate
+import com.morealm.app.presentation.source.ChangeSourceController
+import com.morealm.app.presentation.source.ChangeSourceProgress
+import com.morealm.app.domain.storage.TxtEditScope
 import com.morealm.app.core.log.AppLog
 import com.morealm.app.core.text.stripHtml
 import com.morealm.app.service.TtsEventBus
@@ -44,6 +49,9 @@ enum class PageTurnMode(val key: String, val label: String) {
     FULLSCREEN("fullscreen", "\u5168\u5c4f\u70b9\u51fb\u7ffb\u9875"),
 }
 
+/** 文本类书源（bookSourceType=0）；换源只在文本源之间进行，与项目其他处定义一致。 */
+private const val TEXT_BOOK_SOURCE_TYPE = 0
+
 data class PreloadedReaderChapter(
     val index: Int,
     val title: String,
@@ -54,8 +62,15 @@ data class RenderedReaderChapter(
     val index: Int = 0,
     val title: String = "",
     val content: String = "",
+    /**
+     * 正文内容版本。仅在重新读取/发布章节正文时变化；同章进度跳转的 copy 保持不变。
+     * page-level 引擎据此区分“只恢复位置”和“正文已改，必须丢弃旧分页”。
+     */
+    val contentVersion: Long = 0L,
     val initialProgress: Int = 0,
     val initialChapterPosition: Int = 0,
+    /** 锚点 v2 正文快照（续读/跳书签用），透传给渲染 Host 做内容自校验/重定位。 */
+    val initialAnchorSnippet: String = "",
     /**
      * 手势 PREV 跨章语义：true = 跳上一章末页（连续阅读体感）；false = 跳章头。
      *
@@ -77,7 +92,7 @@ data class RenderedReaderChapter(
      * 里，用户翻页后 Compose 重组（前后台 / renderPageCount 变化）时 key 没变
      * 但 progressRestored 被别的 LaunchedEffect 清掉 → 幽灵恢复。
      *
-     * 对齐 Legado 精神：恢复是命令（token 变 = 一次新命令），不是状态订阅。
+     * 对齐参照实现精神：恢复是命令（token 变 = 一次新命令），不是状态订阅。
      */
     val restoreToken: Long = 0L,
 )
@@ -87,6 +102,8 @@ data class VisibleReaderPage(
     val title: String = "",
     val readProgress: String = "0.0%",
     val chapterPosition: Int = 0,
+    /** 锚点处正文快照（锚点 v2）；空 = 上报端不支持（legacy 渲染路径）。 */
+    val anchorSnippet: String = "",
 )
 
 @HiltViewModel
@@ -102,11 +119,17 @@ class ReaderViewModel @Inject constructor(
     private val sourceRepo: SourceRepository,
     private val progressSync: com.morealm.app.domain.sync.WebDavBookProgressSync,
     private val fontRepo: com.morealm.app.domain.font.FontRepository,
+    /** 换源控制器依赖 —— 详情页与阅读器各持一个 ChangeSourceController 实例（见其 KDoc）。 */
+    private val searchRepo: SearchRepository,
+    private val searchBookCacheDao: com.morealm.app.domain.db.SearchBookCacheDao,
+    private val chapterDao: com.morealm.app.domain.db.ChapterDao,
     /**
      * 用于阅读器 TTS 面板的"语音"下拉自加载（http_* 引擎走 dao 取源名作单元素 voice）。
      * 见 [ReaderTtsController]：reader 不再依赖 host 那条 voices 路径，独立维护。
      */
     private val httpTtsDao: com.morealm.app.domain.db.HttpTtsDao,
+    /** 用户高亮词 DAO —— 透传给 [ReaderSettingsController]，喂给排版引擎做高亮词上色。 */
+    private val highlightWordDao: com.morealm.app.domain.db.HighlightWordDao,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -114,10 +137,13 @@ class ReaderViewModel @Inject constructor(
 
     // ── Delegates (existing) ──
     val tts = ReaderTtsController(context, prefs, viewModelScope, httpTtsDao)
-    val settings = ReaderSettingsController(prefs, viewModelScope, context, styleRepo, fontRepo)
+    val settings = ReaderSettingsController(prefs, viewModelScope, context, styleRepo, fontRepo, highlightWordDao)
 
     // ── Extracted Controllers ──
-    val chapter = ReaderChapterController(
+    /** 跨控制器共享状态：先于所有控制器构造，构造期注入（批次3 去 lateinit）。 */
+    private val sharedState = ReaderSharedState()
+
+    val chapter: ReaderChapterController = ReaderChapterController(
         bookId = bookId,
         bookRepo = bookRepo,
         sourceRepo = sourceRepo,
@@ -126,15 +152,17 @@ class ReaderViewModel @Inject constructor(
         context = context,
         scope = viewModelScope,
         chineseConvertMode = { settings.chineseConvertMode.value },
+        firstLineIndentChars = { settings.firstLineIndent.value },
         pageTurnMode = { settings.pageTurnMode.value },
         resetTtsParagraphIndex = { tts.resetParagraphIndex() },
         fontRepo = fontRepo,
         onChapterLoaded = { viewModelScope.launch(Dispatchers.IO) { progress.saveProgress() } },
         setSuppressNextProgressSave = { progress.suppressNextProgressSave = it },
         onInitialChapterLoaded = { progress.initialLoadComplete = true },
+        shared = sharedState,
     )
 
-    val progress = ReaderProgressController(
+    val progress: ReaderProgressController = ReaderProgressController(
         bookRepo = bookRepo,
         readStatsRepo = readStatsRepo,
         scope = viewModelScope,
@@ -143,12 +171,119 @@ class ReaderViewModel @Inject constructor(
         // chapter-index change so scroll-only progress saves don't hit the
         // network, and is a no-op when the user has the toggle off.
         onProgressSaved = { book, p -> progressSync.maybeUpload(book, p) },
+        shared = sharedState,
+        chapterProvider = { chapter },
     )
 
     val navigation = ReaderNavigationController(
         chapter = chapter,
         progress = progress,
+        shared = sharedState,
     )
+
+    // ── 换源（阅读器内）────────────────────────────────────────────────────
+    // 独立实例（不与 BookDetailViewModel 共享），让两屏的对话框状态互不干扰
+    // ——详见 ChangeSourceController KDoc。
+    private val changeSource = ChangeSourceController(
+        scope = viewModelScope,
+        bookRepo = bookRepo,
+        sourceRepo = sourceRepo,
+        searchRepo = searchRepo,
+        searchBookCacheDao = searchBookCacheDao,
+        chapterDao = chapterDao,
+        prefs = prefs,
+    )
+
+    val isSourcePickerVisible: StateFlow<Boolean> = changeSource.isPickerVisible
+    val changeSourceCandidates: StateFlow<List<ChangeSourceCandidate>> = changeSource.candidates
+    val changeSourceProgress: StateFlow<List<ChangeSourceProgress>> = changeSource.progress
+    val changeSourceSearching: StateFlow<Boolean> = changeSource.searching
+    val changeSourceErrorEvents = changeSource.errorEvents
+
+    /**
+     * 换源入口可用性 = 网络书 + 至少有一个启用的文本书源。
+     *
+     * 本地书没有源可换，无源时对话框必然空手而归 —— 两种情况都不该在工具栏上留一个
+     * 点了没反应的按钮。只在 book 变化时查一次源表（不是每次重组），开销可忽略。
+     */
+    val changeSourceAvailable: StateFlow<Boolean> = chapter.book
+        .map { current ->
+            if (current == null || !chapter.isWebBook(current)) return@map false
+            runCatching {
+                sourceRepo.getEnabledSourcesList().any { it.bookSourceType == TEXT_BOOK_SOURCE_TYPE }
+            }.getOrDefault(false)
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /** 工具栏「换源」入口：用阅读器当前持有的 book 开搜。 */
+    fun showSourcePicker() {
+        val current = chapter.book.value ?: run {
+            AppLog.warn("ChangeSource", "showSourcePicker but book not loaded yet: bookId=$bookId")
+            return
+        }
+        changeSource.openPicker(current)
+    }
+
+    /** 「刷新」按钮：忽略缓存新鲜度窗口，强制重跑全源搜索。 */
+    fun refreshSourcePicker() {
+        val current = chapter.book.value ?: return
+        changeSource.refresh(current)
+    }
+
+    fun hideSourcePicker() {
+        changeSource.closePicker()
+    }
+
+    fun cancelCrossSourceSearch() {
+        changeSource.cancelSearch()
+    }
+
+    /**
+     * 应用换源结果，然后**整本重载**。
+     *
+     * 为什么是 `chapter.loadBook()` 而不是 `reloadCurrentChapter()`：
+     * [ChangeSourceController.applyCandidate] 成功时已经把新源的 toc 落库、把
+     * `lastReadChapter` 改写成 [ChapterMatcher] 对齐后的**新章号**、并把
+     * `lastReadPosition/Offset` 归零 + 清掉 `anchorSnippet`（旧源的文本锚点在新源
+     * 上无意义，留着会让锚点自愈链把位置拉回错误的地方）。
+     *
+     * `loadBook()` 正好重走「读 book → 取 DB 章节 → resolveReaderResumeCursor」
+     * 全链路，会自然读到上述新状态并落在新章首屏；它内部也会经由注入的
+     * `setSuppressNextProgressSave` / `onInitialChapterLoaded` 回调抑制恢复期的
+     * 进度误写。相比之下 `reloadCurrentChapter()` 只重排当前章，既不会刷新
+     * `_chapters`，也不会重解析 resume cursor —— 换源后必然错位。
+     */
+    fun applyChangedSource(candidate: ChangeSourceCandidate) {
+        val current = chapter.book.value ?: run {
+            AppLog.warn("ChangeSource", "applyChangedSource but book is null: bookId=$bookId")
+            return
+        }
+        AppLog.info(
+            "ChangeSource",
+            "reader applyChangedSource: book='${current.title}' (origin=${current.origin}) " +
+                "→ candidate=${candidate.sourceName}/${candidate.sourceUrl} " +
+                "fromCache=${candidate.fromCache}"
+        )
+        changeSource.applyCandidate(current, candidate) { updated ->
+            viewModelScope.launch {
+                // TTS 若还在朗读，队列里排的是旧源正文；不停会在重载后接着念旧内容。
+                if (tts.ttsPlaying.value) {
+                    AppLog.info("ChangeSource", "stopping TTS before reload (was reading old source)")
+                    tts.ttsStop()
+                }
+                // 旧源的预加载章节此刻仍挂在内存里，内容属于旧源；不清会在
+                // 重载后的第一次翻页被当成"下一章"直接显示（修 1 造 2 的典型）。
+                chapter.clearPreloadedChapters()
+                AppLog.info(
+                    "ChangeSource",
+                    "reader reload after source change: origin=${updated.origin} " +
+                        "chapter=${updated.lastReadChapter}"
+                )
+                chapter.loadBook()
+            }
+        }
+    }
 
     val search = ReaderSearchController(
         scope = viewModelScope,
@@ -179,20 +314,14 @@ class ReaderViewModel @Inject constructor(
 
     // ── Wire shared state flows between controllers ──
     init {
-        // Chapter controller needs mutable access to progress/nav state flows
-        chapter.visiblePageState = progress._visiblePage
-        chapter.scrollProgressState = progress._scrollProgress
-        chapter.navigateDirectionState = navigation._navigateDirection
-        chapter.linkedBooksState = navigation._linkedBooks
-        // Progress controller needs chapter controller reference
-        progress.chapterController = chapter
+        // 共享状态已在构造期注入（ReaderSharedState），无 lateinit 后置接线。
         // 启动进度快照收集器：去掉直接 launch 的 saveProgress 路径，改由
         // combine + distinctUntilChanged + debounce(300) 统一收口，避免翻页时
         // 同状态被反复写 + scroll% 反弹被多次落地（详见 ReaderProgressController.start KDoc）。
         progress.start()
 
-        // Legado-parity：进入阅读器即清除"N 新"徽章。
-        // Legado 是在 ReadBook.saveRead() 每次保存进度时清，我们这里在 init 一次性清掉，
+        // 参照实现对齐：进入阅读器即清除"N 新"徽章。
+        // 参照实现是在 ReadBook.saveRead() 每次保存进度时清，我们这里在 init 一次性清掉，
         // 因为：1) 即使用户不滑动，他也已经"看到"这本书；2) 避免依赖 saveProgress 的调用频率；
         // 3) 失败容错（DB 异常不影响阅读功能）。新加的 web 书 lastCheckCount 默认 0，所以 IO 也只是
         // 一次主键 UPDATE 命中行为零的查询，开销可忽略。
@@ -241,7 +370,11 @@ class ReaderViewModel @Inject constructor(
     val searchResults: StateFlow<List<ReaderSearchController.SearchResult>> = search.searchResults
     val pendingSearchSelection: StateFlow<ReaderSearchController.SearchSelection?> = search.pendingSearchSelection
     val searching: StateFlow<Boolean> = search.searching
+    val searchError: StateFlow<String?> = search.searchError
+    val innerSearchMode: StateFlow<String> = prefs.innerSearchMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "all")
     val editingContent: StateFlow<Boolean> = contentEdit.editingContent
+    val txtReplaceState: StateFlow<TxtReplaceState> = contentEdit.txtReplaceState
 
     // ── EffectiveReplacesDialog forwards (#5) ──
     /** 当前章里 result≠input 的 content 规则集合（真命中），由 ReaderChapterController 跟踪。 */
@@ -260,6 +393,13 @@ class ReaderViewModel @Inject constructor(
     // ── UI-only state (stays in ViewModel) ──
     private val _isControlsVisible = MutableStateFlow(false)
     val isControlsVisible: StateFlow<Boolean> = _isControlsVisible.asStateFlow()
+    /**
+     * 控制栏是否由「空内容占位自动弹出」触发（见 [chapterContent] collect），用于区别
+     * 用户手动开。内容恢复后据此自动收起，避免 showControls 残留 true → 返回键被
+     * 「先关控制栏」吃掉一次（用户报「正文页返回偶发要按两次」）。用户手动 toggle/hide
+     * 过即清零，不再自动收起，尊重用户操作。
+     */
+    private var controlsAutoShownForEmpty = false
 
     private val _isTtsPanelVisible = MutableStateFlow(false)
     val isTtsPanelVisible: StateFlow<Boolean> = _isTtsPanelVisible.asStateFlow()
@@ -284,7 +424,73 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    /** 关闭繁简转换 — 等价于 Legado 占位条目的 ✕ 操作。
+    /**
+     * 当前章内容是否支持替换（非 EPUB 精排 wire 串）。选区菜单据此决定是否给「替换」按钮。
+     */
+    val replaceSupported: StateFlow<Boolean> = chapter.replaceSupported
+    private val _selectionReplaceFeedback = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val selectionReplaceFeedback = _selectionReplaceFeedback.asSharedFlow()
+
+    /**
+     * 选区菜单「替换」：本地 TXT 原位搜索替换，其他内容保留数据库显示规则。
+     *
+     * 选区文字始终按大小写敏感的普通文本处理，避免 `.` `(` `?` 被解释为正则。
+     */
+    fun replaceSelectedText(pattern: String, replacement: String, chapterOnly: Boolean) {
+        if (pattern.isEmpty()) return
+        val currentBook = chapter.book.value
+        if (currentBook != null &&
+            currentBook.format == BookFormat.TXT &&
+            !currentBook.localPath.isNullOrBlank()
+        ) {
+            val started = contentEdit.replaceTxt(
+                editScope = if (chapterOnly) TxtEditScope.CHAPTER else TxtEditScope.FULL_TEXT,
+                query = pattern,
+                replacement = replacement,
+                isRegex = false,
+                isCaseSensitive = true,
+            )
+            if (!started) {
+                _selectionReplaceFeedback.tryEmit("替换任务正在进行，请稍后再试")
+                return
+            }
+            viewModelScope.launch {
+                val state = txtReplaceState.first {
+                    !it.running && (it.error != null || it.message != null)
+                }
+                _selectionReplaceFeedback.emit(requireNotNull(state.error ?: state.message))
+                contentEdit.clearTxtReplaceMessage()
+            }
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val rule = com.morealm.app.domain.entity.ReplaceRule(
+                id = java.util.UUID.randomUUID().toString(),
+                // 名字只用来在替换规则管理页里认人，取原文前若干字够了
+                name = pattern.take(20),
+                pattern = pattern,
+                replacement = replacement,
+                isRegex = false,
+                // scope 是 DAO 过滤书籍作用域的那一列（getRulesForBook: scope = '' OR scope = :bookId），
+                // bookId 列是另一套历史字段，两者都填保持一致。
+                scope = bookId,
+                bookId = bookId,
+                chapterIndex = if (chapterOnly) chapter.currentChapterIndex.value else null,
+                scopeContent = true,
+                scopeTitle = false,
+            )
+            replaceRuleRepo.insert(rule)
+            AppLog.info(
+                "ReplaceRule",
+                "quick replace added pattern='${pattern.take(12)}' -> '${replacement.take(12)}' " +
+                    "book=$bookId chapterOnly=$chapterOnly chapterIndex=${rule.chapterIndex}",
+            )
+            refreshAfterReplaceRulesChanged()
+        }
+    }
+
+    /** 关闭繁简转换 — 等价于参照实现占位条目的 ✕ 操作。
      *
      *  ⚠ 走 [setChineseConvertMode](0) 而不是直接 prefs.setChineseConvertMode(0)。
      *  历史 bug：之前直接写 prefs，cache 不清、chapter 不 reload，dialog 关闭时
@@ -298,7 +504,7 @@ class ReaderViewModel @Inject constructor(
 
     /**
      * 用户在 EffectiveReplacesDialog 内做了任何修改（禁用 / 编辑 / 改繁简） → dismiss 时调一次，
-     * 重拉规则缓存并请求重渲染当前章。Legado 等价 viewModel.replaceRuleChanged()。
+     * 重拉规则缓存并请求重渲染当前章。参照实现等价 viewModel.replaceRuleChanged()。
      *
      * 与 [setChineseConvertMode] 共享 [chineseConvertMutex]：dialog 内可能刚刚连点了
      * 几次 onSetChineseConvertMode（每次走 mutex + reload），dismiss 立即触发的这次
@@ -339,6 +545,47 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    init {
+        // 首行缩进改变 → TXT 正文预埋的段首空格数变了 → 必须重新取章重排（EPUB 走
+        // config 由 activeStyle 回流自动重排，但 reload 对它也无害）。drop(1) 跳过
+        // stateIn 的初始 emit（避免进屏即无谓 reload）；distinctUntilChanged 防抖同值。
+        // 注意：调用 reloadForBakedSettingChange()（方法体运行时才访问 chineseConvertMutex，
+        // 该字段声明在本 init 块之后；直接在 collect body 里摸 mutex 会踩「字段未就位」NPE，
+        // 见 readerBrightness init 块注释）。
+        viewModelScope.launch {
+            settings.firstLineIndent
+                .drop(1)
+                .distinctUntilChanged()
+                .collect { reloadForBakedSettingChange() }
+        }
+    }
+
+    /**
+     * 重排当前章 —— 用于「烘进正文的设置」变更（首行缩进等）。clearPreloaded + loadChapter，
+     * 与 [setChineseConvertMode] 共享 [chineseConvertMutex] 串行化，避免和简繁切换的
+     * loadChapter 并行 race。方法体在**运行时**解析 mutex，规避 init 块声明顺序陷阱。
+     *
+     * 带当前阅读位置重载（修「调首行缩进跳回章首」）：此前裸 loadChapter(idx) 的
+     * restoreToken JUMP 落在 page 0。烘缩进会让正文 cp 整体位移（每段 +N 个全角空格），
+     * cp 单独不可靠 —— 锚点 v2 快照重定位正好吸收这种位移，progress 作再下一级兜底。
+     */
+    private suspend fun reloadForBakedSettingChange() {
+        chineseConvertMutex.withLock {
+            chapter.clearPreloadedChapters()
+            val idx = chapter.currentChapterIndex.value
+            val visible = progress.visiblePage.value
+            val sameChapter = visible.chapterIndex == idx
+            withContext(Dispatchers.Main) {
+                chapter.loadChapter(
+                    idx,
+                    restoreProgress = if (sameChapter) progress.scrollProgress.value else 0,
+                    restoreChapterPosition = if (sameChapter) visible.chapterPosition else 0,
+                    restoreAnchorSnippet = if (sameChapter) visible.anchorSnippet else "",
+                )
+            }
+        }
+    }
+
     private val _autoPageInterval = MutableStateFlow(0)
     val autoPageInterval: StateFlow<Int> = _autoPageInterval.asStateFlow()
 
@@ -347,6 +594,27 @@ class ReaderViewModel @Inject constructor(
 
     private val _viewingImageSrc = MutableStateFlow<String?>(null)
     val viewingImageSrc: StateFlow<String?> = _viewingImageSrc.asStateFlow()
+
+    // ── EPUB「屏蔽此图」（图片长按弹层）──
+    /**
+     * 当前书已屏蔽的图片 src 集合（每书持久化于 AppPreferences 动态 key）。
+     * 宿主透传给排版引擎 blockedImageSrcs，集合变化即触发重排版让图即时消失/恢复。
+     */
+    val blockedImageSrcs: StateFlow<Set<String>> =
+        (if (bookId.isBlank()) kotlinx.coroutines.flow.flowOf(emptySet()) else prefs.epubBlockedImages(bookId))
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** 长按弹层「屏蔽此图」：加入本书屏蔽集（持久化 + 即时重排版）。 */
+    fun blockImage(src: String) {
+        if (bookId.isBlank()) return
+        viewModelScope.launch { prefs.addEpubBlockedImage(bookId, src) }
+    }
+
+    /** 设置面板「恢复已屏蔽图片」。 */
+    fun clearBlockedImages() {
+        if (bookId.isBlank()) return
+        viewModelScope.launch { prefs.clearEpubBlockedImages(bookId) }
+    }
 
     // ── TTS integration state ──
     private val _readAloudPageTurn = MutableSharedFlow<Int>(extraBufferCapacity = 1)
@@ -359,7 +627,7 @@ class ReaderViewModel @Inject constructor(
      * the current chapter ([TtsEventBus.Event.ChapterFinished]) or the user pressed
      * prev/next on the notification while playing. When `chapterContent` next emits a
      * non-blank value, the ViewModel forwards it to the host via `Command.LoadAndPlay`
-     * so playback continues seamlessly across the boundary (Legado-equivalent behavior).
+     * so playback continues seamlessly across the boundary (参照实现-equivalent behavior).
      */
     private var pendingTtsResumeOnNewChapter: Boolean = false
 
@@ -512,14 +780,44 @@ class ReaderViewModel @Inject constructor(
     fun updateScrollProgress(pct: Int) = progress.updateScrollProgress(pct)
     fun onVisiblePageChanged(index: Int, title: String, readProgress: String, chapterPosition: Int = 0) =
         progress.onVisiblePageChanged(index, title, readProgress, chapterPosition)
+
+    /**
+     * V2 滚动/分页 Host 只需要上报排版无关的字符锚点；章节标题与展示进度由 VM
+     * 从当前状态补齐，避免两个 UI Host 各自复制一套 VisibleReaderPage 组装逻辑。
+     * anchorSnippet = 锚点处正文快照（锚点 v2，随进度一起入库做内容自校验）。
+     */
+    fun onVisibleChapterPositionChanged(index: Int, chapterPosition: Int, anchorSnippet: String = "") {
+        val target = chapter.chapters.value.getOrNull(index) ?: return
+        progress.onVisiblePageChanged(
+            index = index,
+            title = target.title,
+            readProgress = progress.visiblePage.value.readProgress,
+            chapterPosition = chapterPosition,
+            anchorSnippet = anchorSnippet,
+        )
+        updateVisibleReadAloudPosition(index, chapterPosition)
+    }
+
     fun onVisibleChapterChanged(index: Int) = progress.onVisibleChapterChanged(index)
+
+    /**
+     * 章文本索引就绪（锚点 v2，渲染 Host 上报）：对该章高亮 / positional 书签做
+     * 内容自校验 + 快照重定位自愈。幂等，重复上报无副作用。
+     */
+    fun onChapterAnchorIndexReady(
+        chapterIndex: Int,
+        textIndex: com.morealm.app.domain.render.layout.AnchorTextIndex,
+    ) {
+        highlight.relocateChapterAnchors(chapterIndex, textIndex)
+        bookmark.relocateChapterAnchors(chapterIndex, textIndex)
+    }
     fun saveProgressNow() = progress.saveProgressNow()
     suspend fun saveProgressNowAndWait() = progress.saveProgressNowAndWait()
 
     fun nextChapter() = navigation.nextChapter()
 
     /**
-     * 跨章 PREV（仿 Legado ReadBook.moveToPrevChapter）。
+     * 跨章 PREV（仿参照实现 ReadBook.moveToPrevChapter）。
      * @param toLast true（默认）= 跳上一章末页（手势）；false = 跳章头（按钮）。
      */
     fun prevChapter(toLast: Boolean = true) = navigation.prevChapter(toLast)
@@ -543,7 +841,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     /**
-     * 同 [commitChapterShiftNext] 但走 PREV 路径（仿 Legado ReadBook.moveToPrevChapter）。
+     * 同 [commitChapterShiftNext] 但走 PREV 路径（仿参照实现 ReadBook.moveToPrevChapter）。
      * @param toLast true（默认）= 跳上一章末页（手势）；false = 跳章头（按钮）。
      */
     fun commitChapterShiftPrev(toLast: Boolean = true): Boolean {
@@ -554,7 +852,7 @@ class ReaderViewModel @Inject constructor(
         }
         return ok
     }
-    fun clearNavigateDirection() { navigation._navigateDirection.value = 0 }
+    fun clearNavigateDirection() { sharedState.commitNavigateDirection(0, "ui clear") }
     fun openNextLinkedBook() = navigation.openNextLinkedBook()
     fun dismissNextBookPrompt() = navigation.dismissNextBookPrompt()
     fun setNavigateToBookCallback(callback: (String) -> Unit) = navigation.setNavigateToBookCallback(callback)
@@ -565,11 +863,15 @@ class ReaderViewModel @Inject constructor(
      * 全文搜索。同时把 [AppPreferences.innerSearchMode] 与当前阅读位置传给
      * SearchController 做方向过滤；mode = "all" 时与旧行为完全等价。
      */
-    fun searchFullText(query: String) = viewModelScope.launch {
+    fun searchFullText(
+        query: String,
+        isRegex: Boolean = false,
+        isCaseSensitive: Boolean = false,
+    ) = viewModelScope.launch {
         val mode = prefs.innerSearchMode.first()
         val cur = chapter.currentChapterIndex.value
         val pos = progress.visiblePage.value.chapterPosition.coerceAtLeast(0)
-        search.searchFullText(query, mode, cur, pos)
+        search.searchFullText(query, mode, cur, pos, isRegex, isCaseSensitive)
     }
     /**
      * 章内搜索：用已加载的当前章节内容做关键词扫描，列出**所有**命中位置。比
@@ -579,17 +881,72 @@ class ReaderViewModel @Inject constructor(
      * 同样应用 [AppPreferences.innerSearchMode] 方向过滤：前向只列当前页前的命中，
      * 后向只列之后的（同章内按 queryIndexInChapter 与 chapterPosition 比较）。
      */
-    fun searchInChapter(query: String) = viewModelScope.launch {
+    fun searchInChapter(
+        query: String,
+        isRegex: Boolean = false,
+        isCaseSensitive: Boolean = false,
+    ) = viewModelScope.launch {
         val mode = prefs.innerSearchMode.first()
-        val plain = chapter.chapterContent.value.stripHtml()
         val idx = chapter.currentChapterIndex.value
+        val currentBook = chapter.book.value
+        val currentChapter = chapter.chapters.value.getOrNull(idx)
+        val plain = if (
+            currentBook?.format == com.morealm.app.domain.entity.BookFormat.TXT &&
+            !currentBook.localPath.isNullOrBlank() &&
+            currentChapter != null
+        ) {
+            withContext(Dispatchers.IO) {
+                com.morealm.app.domain.parser.LocalBookParser.readTxtChapter(
+                    context,
+                    Uri.parse(currentBook.localPath),
+                    currentChapter,
+                )
+            }
+        } else {
+            chapter.chapterContent.value.stripHtml()
+        }
         val pos = progress.visiblePage.value.chapterPosition.coerceAtLeast(0)
         val title = chapter.chapters.value.getOrNull(idx)?.title ?: ""
-        search.searchCurrentChapter(query, plain, idx, title, mode, pos)
+        search.searchCurrentChapter(query, plain, idx, title, mode, pos, isRegex, isCaseSensitive)
     }
     fun clearSearchResults() = search.clearSearchResults()
+    fun setInnerSearchMode(mode: String) {
+        viewModelScope.launch { prefs.setInnerSearchMode(mode) }
+    }
     fun openSearchResult(result: ReaderSearchController.SearchResult) = search.openSearchResult(result)
     fun consumeSearchSelection() = search.consumeSearchSelection()
+
+    fun replaceTxtMatch(
+        target: ReaderSearchController.SearchResult,
+        replacement: String,
+        isRegex: Boolean,
+        isCaseSensitive: Boolean,
+    ) = contentEdit.replaceTxt(
+        editScope = TxtEditScope.CHAPTER,
+        query = target.query,
+        replacement = replacement,
+        isRegex = isRegex,
+        isCaseSensitive = isCaseSensitive,
+        target = target,
+    )
+
+    fun replaceTxtAll(
+        query: String,
+        replacement: String,
+        inCurrentChapter: Boolean,
+        isRegex: Boolean,
+        isCaseSensitive: Boolean,
+    ) = contentEdit.replaceTxt(
+        editScope = if (inCurrentChapter) TxtEditScope.CHAPTER else TxtEditScope.FULL_TEXT,
+        query = query,
+        replacement = replacement,
+        isRegex = isRegex,
+        isCaseSensitive = isCaseSensitive,
+    )
+
+    fun clearTxtReplaceMessage() = contentEdit.clearTxtReplaceMessage()
+
+    fun undoLastTxtReplace() = contentEdit.undoLastTxtReplace()
 
     fun addBookmark() = bookmark.addBookmark()
     fun deleteBookmark(id: String) = bookmark.deleteBookmark(id)
@@ -601,12 +958,24 @@ class ReaderViewModel @Inject constructor(
     fun exportAsTxt(outputUri: Uri) = contentEdit.exportAsTxt(outputUri)
 
     // ── UI toggles ──
-    fun toggleControls() { _isControlsVisible.value = !_isControlsVisible.value }
-    fun hideControls() { _isControlsVisible.value = false }
+    fun toggleControls() { _isControlsVisible.value = !_isControlsVisible.value; controlsAutoShownForEmpty = false }
+    fun hideControls() { _isControlsVisible.value = false; controlsAutoShownForEmpty = false }
     fun toggleTtsPanel() { _isTtsPanelVisible.value = !_isTtsPanelVisible.value }
     fun hideTtsPanel() { _isTtsPanelVisible.value = false }
     fun toggleSettingsPanel() { _isSettingsPanelVisible.value = !_isSettingsPanelVisible.value }
     fun hideSettingsPanel() { _isSettingsPanelVisible.value = false }
+    /** 在阅读器内保存本地 TXT 的目录正则，并立即重建当前书的章节目录。 */
+    fun setCustomTxtChapterRegex(regex: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val old = prefs.customTxtChapterRegex.first()
+            if (old == regex) return@launch
+            prefs.setCustomTxtChapterRegex(regex)
+            bookRepo.invalidateTxtChapterFingerprints()
+            val current = chapter.currentChapterIndex.value
+            runCatching { chapter.reparseLocalTxtAfterEdit(current) }
+                .onFailure { AppLog.error("Reader", "Failed to reparse TXT after regex change", it) }
+        }
+    }
     fun setAutoPageInterval(seconds: Int) { _autoPageInterval.value = seconds }
     fun stopAutoPage() { _autoPageInterval.value = 0 }
     fun onTextSelected(text: String) { _selectedText.value = text }
@@ -617,7 +986,7 @@ class ReaderViewModel @Inject constructor(
     fun copyTextToClipboard(text: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MoRealm", text))
-        Toast.makeText(context, "\u5df2\u590d\u5236", Toast.LENGTH_SHORT).show()
+        // \u590d\u5236\u53cd\u9988\u7531 UI \u5c42\u7edf\u4e00\u8d70\u5c45\u4e2d\u6d6e\u5c42\uff08CenterToastHost\uff09\uff1bVM \u53ea\u7ba1\u526a\u8d34\u677f\uff0c\u5173\u6ce8\u70b9\u5206\u79bb\u3002
     }
 
     fun speakSelectedText() {
@@ -717,7 +1086,7 @@ class ReaderViewModel @Inject constructor(
                     is TtsEventBus.Event.ChapterFinished -> {
                         // Host finished the current chapter — let the UI advance and the
                         // chapterContent observer below will hand the new chapter back to
-                        // the host (Legado-equivalent seamless continuation).
+                        // the host (参照实现-equivalent seamless continuation).
                         pendingTtsResumeOnNewChapter = true
                         _readAloudPageTurn.tryEmit(1)
                     }
@@ -746,8 +1115,15 @@ class ReaderViewModel @Inject constructor(
         // blank screen and assumes the app is broken.
         viewModelScope.launch {
             chapter.chapterContent.collect { text ->
-                if (isEmptyContentPlaceholder(text) && !_isControlsVisible.value) {
+                val emptyPlaceholder = isEmptyContentPlaceholder(text)
+                if (emptyPlaceholder && !_isControlsVisible.value) {
                     _isControlsVisible.value = true
+                    controlsAutoShownForEmpty = true
+                } else if (!emptyPlaceholder && controlsAutoShownForEmpty) {
+                    // 空占位自动弹出的控制栏，内容恢复后自动收起（用户没手动动过时）。
+                    // 否则残留 showControls=true 会让返回键先关控制栏、再退出 → 按两次。
+                    _isControlsVisible.value = false
+                    controlsAutoShownForEmpty = false
                 }
                 // If TTS triggered the chapter switch, hand the new content to the host
                 // so playback continues from paragraph 0.

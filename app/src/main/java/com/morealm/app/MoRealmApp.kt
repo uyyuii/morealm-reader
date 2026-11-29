@@ -12,6 +12,7 @@ import com.morealm.app.domain.db.TxtTocRuleDao
 import com.morealm.app.domain.http.CacheManager
 import com.morealm.app.domain.http.CookieStore
 import com.morealm.app.domain.parser.LocalBookParser
+import com.morealm.app.domain.security.SignatureGuard
 import com.morealm.app.domain.sync.WebDavBackupRunner
 import com.morealm.app.domain.sync.WebDavBookProgressSync
 import com.morealm.app.domain.webbook.CacheBook
@@ -53,6 +54,22 @@ class MoRealmApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
         AppLog.init(this)
+        // APK 签名自校验：非官方签名的 release 直接终止（完整性保护，威慑级）。
+        // debug 永不触发（BuildConfig.DEBUG 编译期常量）；读取失败宽松判官方避免误伤。
+        // throw 必须在 runCatching 外，否则被 getOrDefault 吞掉不生效。
+        val officialSignature = runCatching { SignatureGuard.isOfficialSignature(this) }.getOrDefault(true)
+        if (BuildConfig.DEBUG) {
+            runCatching { AppLog.info("App", "signature SHA-256=${SignatureGuard.currentCertSha256(this)}") }
+        } else if (!officialSignature) {
+            AppLog.warn("App", "signature self-check failed — aborting")
+            throw IllegalStateException("integrity check failed")
+        }
+        // 预 load native algo lib —— 触发 NativeOps.<clinit> 内的 System.loadLibrary，
+        // 让首次 Edge TTS / 其他用到 NativeOps 的调用不必在热路径阻塞 IO。
+        // 老旧 ABI / 系统极端情况下 UnsatisfiedLinkError 不致命，调用点自行兜底。
+        runCatching {
+            Class.forName(com.morealm.app.algo.NativeOps::class.java.name)
+        }.onFailure { AppLog.warn("App", "NativeOps preload failed: ${it.message}") }
         CacheManager.init(cacheDao)
         CookieStore.init(cookieDao)
         CacheBook.init(cacheDao)
@@ -86,7 +103,13 @@ class MoRealmApp : Application(), ImageLoaderFactory {
         //
         // 这里 fire-and-forget；database.openHelper.writableDatabase 第一次访问会触发
         // Room 真正打开 + migration —— 此调用前的 backup/preserve 已经跑完了。
+        //
+        // 先让路 20s 再跑：全量导出实测 23 表 / 2.7 万行 / 18MB 要 8s+ 的 IO+CPU，
+        // 跨天后的首次冷启动（最常见=「后台放一晚再打开」）它会正面撞上恢复关键路径
+        // （开书 / 章节加载 / 排版），是长时间白屏的成因之一。延后不损语义 ——
+        // due 判断照旧，进程若在 20s 内死掉则下次启动补跑，快照本就是天级粒度。
         appScope.launch {
+            kotlinx.coroutines.delay(STARTUP_SNAPSHOT_GRACE_MS)
             runCatching {
                 snapshotManager.runDailySnapshotIfDue(database.openHelper.writableDatabase)
             }.onFailure { AppLog.warn("App", "Daily snapshot failed: ${it.message}") }
@@ -103,6 +126,9 @@ class MoRealmApp : Application(), ImageLoaderFactory {
     companion object {
         lateinit var instance: MoRealmApp
             private set
+
+        /** 每日快照的启动让路窗口 —— 见 onCreate 内注释。 */
+        private const val STARTUP_SNAPSHOT_GRACE_MS = 20_000L
     }
 
     /**
@@ -151,20 +177,23 @@ class MoRealmApp : Application(), ImageLoaderFactory {
      * （ImageCache 64MB Bitmap LRU + Coil 25% maxMemory）系统报 RUNNING_LOW 也不动 →
      * 256MB heap 在漫画/插图 EPUB 场景被挤爆，触发 OOM（[11:25 user crash]）。
      *
-     * level 阈值与 [ComponentCallbacks2] 标准一致：
-     * - 10 (MODERATE)、20 (UI_HIDDEN)、40 (BACKGROUND)：温和回收
-     * - 15 (LOW)、80 (CRITICAL)：激进回收
+     * **level 值非单调，Coil 手动 clear 必须精确匹配不能用 `>=`**：`UI_HIDDEN(20) >
+     * RUNNING_CRITICAL(15)`，旧 `level >= RUNNING_CRITICAL` 把「切后台」误清 Coil 内存缓存
+     * → 书架封面（Coil 加载）消失（用户反馈）。只在真危急（前台 RUNNING_CRITICAL / 进程将被
+     * 杀 COMPLETE）手动 clear；UI_HIDDEN / BACKGROUND 交给 Coil 自带 ComponentCallbacks2 温和 trim。
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         AppLog.info("App", "onTrimMemory level=$level")
         runCatching { com.morealm.app.domain.render.ImageCache.onTrimMemory(level) }
-        // Coil2 自带 ComponentCallbacks2 监听（内置 MemoryCache.trimMemory），
-        // 仅在 CRITICAL 时再手动 clear 兜底 —— 它的默认策略对 80 也只 trim 一半。
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        // Coil2 自带 ComponentCallbacks2 监听（内置 MemoryCache.trimMemory），仅在真危急时再
+        // 手动 clear 兜底 —— 它的默认策略对 80 也只 trim 一半。注意必须精确匹配避免 UI_HIDDEN 误清。
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
             runCatching {
                 coil.Coil.imageLoader(this).memoryCache?.clear()
-                AppLog.info("App", "Coil memoryCache cleared (CRITICAL)")
+                AppLog.info("App", "Coil memoryCache cleared (level=$level)")
             }.onFailure { AppLog.warn("App", "Coil clear failed: ${it.message}") }
         }
     }

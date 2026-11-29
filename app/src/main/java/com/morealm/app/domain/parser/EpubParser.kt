@@ -8,6 +8,7 @@ import com.morealm.app.domain.entity.BookChapter
 import com.morealm.app.core.log.AppLog
 import com.morealm.epub.compat.ChapterBlock
 import com.morealm.epub.compat.ChapterReader
+import com.morealm.epub.compat.FragmentTextExtractor
 import com.morealm.epub.compat.StructuredChapterContent
 import org.jsoup.Jsoup
 import java.io.File
@@ -46,7 +47,7 @@ object EpubParser {
     // 的根因，2026-05-18）。v4 起 cache key 用 chapter.url 完整 url 含 fragment，
     // 旧 v3 cache 全部失效，第一次打开重新解析。
     // v9 = LocalBookParser.isEmptyChapter 阈值放宽（< 8 → < 1）。之前某仙侠 toc
-    // 嵌套人物名 "样本人物"3 char 被误判 empty 兜底；现允许任意 trim 后非空内容
+    // 嵌套 3 char 人物名章节被误判 empty 兜底；现允许任意 trim 后非空内容
     // 通过。v8 cache 内某些 chapter 已被错存为占位字符串，bump 失效。
     // v15：P3-5b Step 2c text-align + text-indent 解析 + ta=/ti= 编码。还修
     // ChapterBlockBuilder effectiveBlockStyle 改为逐层 merge，让 kuang1+p.center 的
@@ -119,7 +120,6 @@ object EpubParser {
     // 透传到 delegate 让 ChapterBlock.Table 真 emit。某日轻 BookName 多 sibling table
     // 拼标题字 merge 行为保留（class 不含 vol-title 关键字）不破坏视觉。
     // v28 cache 失效让 chapter-1.xhtml 重 flatten 拿到 __MOREALM_TBL__ marker。
-    // 单测 SampleEpubVolTitleTableTest 验证 emit Table OK。
     // v30：task #14 (阶段 2-A 续) — TableMergeVisitor merge 模式不再 merge sibling tables
     // 成单段，改为每 outer table forward DIV(attrs) → 每 sibling 独立 paragraph 各自含
     // outer table 的 BlockStyle (margin-top: -1em / -1.5em / -10em 等)。ScrollLayoutEngine
@@ -161,7 +161,7 @@ object EpubParser {
     // image 注入 `data-morealm-fullpage="1"` attr，ChapterBlockBuilder 透传到
     // ChapterBlock.Image.isFullPage，flattenToString 输出 `<imgfp src="...">` marker。
     // 某仙侠等 svg-wrap cover 章节 cache 内容从 `<img>` 变成 `<imgfp>` 必须 bump 失效。
-    // 渲染端 PagePaneCanvas 根据 ScrollLine.isFullPageImage 整屏渲染（视觉效果优化 cover）。
+    // 渲染端 PagePaneCanvas 根据 ScrollLine.isFullPageImage 整屏渲染（封面整屏渲染通路）。
     // v40：epub-lib ImgRewriteVisitor 透传 data-morealm-fullpage attr 修复 (2026-05-24 23:xx)。
     // v39 引入时 ImgRewriteVisitor 还在 strip 此 attr → cover.xhtml 在 v39 dir 第一次装机
     // 跑出 `<img>` 旧 marker 被缓存。第二次装机即使 epub-lib 修了，cache HIT len=223 直接
@@ -169,7 +169,49 @@ object EpubParser {
     // v41：EPUB 自带字体 (2026-05-25) — flattenToString 新增 `ff=<base64>` marker 编码
     // BlockStyle.fontFamily。v40 cache 不含 ff= → 打开带自定义字体的书不会触发 font swap。
     // bump v41 强制 re-flatten 让 fontFamily 信息进入 cache。
-    private const val CHAPTER_CACHE_DIR = "epub_chapters_v41"
+    // v42：epub-lib ChapterBlockBuilder.mergeOnTop 修 fontFamily 字段漏 merge bug
+    // (2026-05-26)。修复前 RichText 段 `<p class="w2"><span>X</span></p>` flatten 后
+    // payload 无 ff= marker（祖先 BlockStyle.fontFamily 被 mergeOnTop 默认 null 吞）。
+    // v41 cache 已固化"无 ff="payload，必须 bump v42 重 flatten 让花苞 ❀ 等装饰字体
+    // 真正生效。装机用户每章首次打开重新解析一次（cost 通常 < 200ms 可接受）。
+    // v43：2026-05-28 Phase 2 启用 ContainerScope + BOX marker emit。旧 v42 cache 无
+    // __MOREALM_BOX_START__ marker（Phase 1 minimal encode 丢装饰），bump 让所有 EPUB 章节
+    // cache 失效重 flatten 出新 BOX marker，主仓识别后产 group box 装饰。
+    // v44：2026-05-28 Step 9.5 + Step 9.2 Phase A 联动 — BlockStyle 新增字段：
+    // element-level backgroundImageSrc（卷首页 juan.png 等装饰图）+ 12 个单边 border 字段
+    // （borderTop/Right/Bottom/Left × Color/Width/Style）+ 4 个 borderRadius 4 角 override 字段
+    // （TL/TR/BR/BL）。encodeBlockStyle 加 bgi / bt{c,w,s} / br_{c,w,s} / bb{c,w,s} / bl{c,w,s} /
+    // brtl / brtr / brbr / brbl 共 17 个新 marker key。旧 v43 cache 全部无这些 key →
+    // 样本 EPUB 卷首页装饰图 / introduction 横线 / 时间介绍 U 型盒不可见。bump 让所有
+    // EPUB 章节 cache 失效重 flatten 出新装饰 keys。
+    // v46：2026-05-29 ChapterBlockBuilder body 装饰剥离块补 backgroundImageSrc=null —— body
+    // 页面背景图不再经 blockStyleStack 漏进子段落 effective style（竖条 tile 根治，I5 单测覆盖）。
+    // 直接跳 v46：v45 曾被一个误诊 build 装到测试机、生成了带 bug 的 v45 cache，同号会命中旧 cache。
+    // v47：2026-05-29 R2 cascade 意图分离 —— effectiveBlockStyle 改用 cascadeMerge，element-only
+    // 装饰（bg/border/radius/padding）一律不继承祖先（根治整类「祖先装饰漏子段」）。emit 变（子段
+    // marker 不再带继承来的装饰），bump 强制全章节重 flatten。
+    // v48：2026-05-29 ChapterBlockBuilder scope 双 push 修复 —— table 元素（td/th/table）带 box
+    // 装饰（padding/border/bg）时不再误叠 ContainerScope。修前封面气泡 td 的 padding-left 触发
+    // scope 错乱，吞掉气泡 table + 紧随的作者名表整表（封面作者名 / 橙色气泡缺失）。修后这些 table
+    // 重新 emit，flatten 输出变（多出之前丢失的 table marker），bump 强制全章节重 flatten。
+    // v52：2026-05-30 `<hr/>` 横线 —— epub-compat 把 <hr/> emit 成 Paragraph(<morealmhr/>) 而非
+    // 之前丢成 \n，flatten 输出新增 <morealmhr/> 段，bump 强制全章节重 flatten（旧 cache 无此 marker）。
+    // v53：2026-05-30 single-child 容器 margin 修 —— qipao 圆标(chara-qipao2 无 margin)不再误继承
+    // 内层 table 的 margin:auto，decode payload 的 ml/mr 从 AUTO 变 0（圆标靠左），flatten 输出变。
+    // v54：2026-05-31 img 声明宽度 —— flatten 对带 widthFraction 的 image 写 `<img src w="0.6">`
+    // （之前丢 width，装饰小图如云朵被 host 拉满宽），新增 w attr → bump 强制全章节重 flatten。
+    // v55：2026-05-31 img 声明宽度 cache 失效补 —— v54 cache 由旧 epub-lib 构建写入（marker 缺 w），
+    // 切到含 width 修复的 epub-lib 后 cache key(path) 不变不会自动失效，须再 bump 让旧 cache 失效、
+    // 用新 flatten（写 w）重建，否则装饰小图仍读旧 cache 被拉满宽。
+    // v56：body 页面背景不再经 table 祖先合并写入标题行 BlockStyle，清除旧缓存中的重复 bgi。
+    // v57：CSS border width 关键字开始保留 medium/thin/thick，旧缓存中的 cutline 宽度为 0。
+    // v58：rendition 错标降级（epub-lib ChapterReader viewport 门）——错标 pre-paginated
+    // 且章节无 viewport 的书（样书魔女之旅）flatten 从 <imgfp> 变 <img>，旧缓存必须失效，
+    // 否则真机仍读旧 imgfp 走整页 cover 裁切。
+    // _p<N>：flatten wire 协议版本（StructuredChapterContent.WIRE_PROTOCOL_VERSION）编入目录名——
+    // epub-lib 侧任何 emit 字符级变化 bump 该常量即自动失效全部旧缓存，不再依赖人肉记得 bump 此处。
+    // 本地渲染语义变化（epub-lib 未动）时仍手动 bump v 前缀。
+    private val CHAPTER_CACHE_DIR = "epub_chapters_v58_p${StructuredChapterContent.WIRE_PROTOCOL_VERSION}"
     private val charset: Charset = Charsets.UTF_8
 
     private val nbspRegex = Regex("(&nbsp;)+", RegexOption.IGNORE_CASE)
@@ -224,20 +266,54 @@ object EpubParser {
      * 3. manifest 任一 image 资源兜底
      */
     private fun extractCoverViaCore(context: Context, uri: Uri, book: com.morealm.epub.EpubBook): String? {
-        val coverHref = book.metadata.coverHref ?: findFallbackCoverHrefViaCore(book) ?: return null
+        // 封面提取有三个静默失败点（href 求不出 / 资源取不到 / 解码写盘失败），真机上只表现为
+        // 「书架没封面」。每个点各打一条日志，定位不用猜。
+        // `adb logcat -s MoRealm | grep EpubParser/Cover`
+        val metaHref = book.metadata.coverHref
+        val coverHref = metaHref ?: findFallbackCoverHrefViaCore(book)
+        if (coverHref == null) {
+            AppLog.warn(
+                "EpubParser/Cover",
+                "no href: metadata.coverHref=null 且 fallback 未命中；" +
+                    "manifest=${book.opfPackage.manifest.size} spine=${book.spine.size} " +
+                    "opfPath=${book.opfPath}",
+            )
+            return null
+        }
         val cacheDir = File(context.cacheDir, "epub_covers/${uri.hashCode()}")
         val file = File(cacheDir, "cover.jpg")
-        if (file.exists()) return file.absolutePath
+        // 不做 file.exists 短路复用：封面提取逻辑会迭代（如 svg 封面识别 / 路径规范化修复），
+        // 重新导入时应按当前逻辑重新提取覆盖，否则旧错图缓存（如误抓的封底 back.jpg）永不更新
+        // —— 用户重新导入想拿新封面却拿到旧缓存。extractAllForImport 仅导入时调（低频），
+        // 重新解码写入成本可接受。
         return try {
             cacheDir.mkdirs()
-            val bytes = book.resource(coverHref) ?: return null
-            decodeAndWriteScaledCover(bytes, file)
+            val bytes = book.resource(coverHref)
+            if (bytes == null) {
+                // href 求出来了但资源取不到 —— 通常是路径规范化没对上（OPF 相对路径 / 大小写 /
+                // URL 转义）。把 manifest 里的近似项列出来，一眼看出应该是哪条。
+                val near = book.opfPackage.manifest
+                    .filter { it.href.substringAfterLast('/').contains("cover", ignoreCase = true) }
+                    .take(5).joinToString { "${it.id}→${it.href}" }
+                AppLog.warn(
+                    "EpubParser/Cover",
+                    "resource null: href='$coverHref' (fromMeta=${metaHref != null}) " +
+                        "opfPath=${book.opfPath} manifest近似项=[$near]",
+                )
+                return null
+            }
+            val result = decodeAndWriteScaledCover(bytes, file)
+            AppLog.info(
+                "EpubParser/Cover",
+                "ok=${result != null} href='$coverHref' bytes=${bytes.size} out=$result",
+            )
+            result
         } catch (oom: OutOfMemoryError) {
-            AppLog.warn("EpubParser", "Cover OOM via core: ${oom.message}")
+            AppLog.warn("EpubParser/Cover", "OOM href='$coverHref': ${oom.message}")
             System.gc()
             null
         } catch (e: Exception) {
-            AppLog.warn("EpubParser", "Cover via core failed: ${e.message}")
+            AppLog.warn("EpubParser/Cover", "failed href='$coverHref': ${e.message}")
             null
         }
     }
@@ -274,8 +350,16 @@ object EpubParser {
     private fun firstImageHrefInXhtmlBytes(bytes: ByteArray): String? {
         return try {
             val text = bytes.decodeToString()
-            val img = Jsoup.parse(text).select("img").firstOrNull() ?: return null
-            img.attr("src").ifBlank { null }
+            val doc = Jsoup.parse(text)
+            // 1. 标准 <img src>
+            doc.select("img").firstOrNull()?.attr("src")?.ifBlank { null }?.let { return it }
+            // 2. svg <image xlink:href> —— 精排 EPUB 常用 svg 包裹封面图（无 <img>），如
+            // `<svg viewBox=...><image xlink:href="../Images/cover.png"/></svg>`。漏识别会让封面
+            // fallback 退到「manifest 任一 image」兜底，抓到封底 back.jpg 等错图。
+            doc.select("image").firstOrNull()?.let { svg ->
+                return svg.attr("xlink:href").ifBlank { svg.attr("href") }.ifBlank { null }
+            }
+            null
         } catch (_: Exception) {
             null
         }
@@ -291,11 +375,27 @@ object EpubParser {
         // 2. URL decode 再试（中日韩文件名）
         val decoded = runCatching { URLDecoder.decode(imgHref, "UTF-8") }.getOrNull().orEmpty()
         if (decoded.isNotBlank() && book.opfPackage.manifest.any { it.href == decoded }) return decoded
-        // 3. 相对路径解析（章节 xhtml 父目录 + img 相对路径）
+        // 3. 相对路径解析（章节 xhtml 父目录 + img 相对路径），并规范化 ../ ./ 段 ——
+        // svg 封面 href 常是 `../Images/cover.png`，拼成 `Text/../Images/cover.png` 若不规范化
+        // 就匹配不到 manifest 的 `Images/cover.png`。
         val baseDir = chapterHref.substringBeforeLast('/', "")
-        val resolved = if (baseDir.isEmpty()) imgHref else "$baseDir/$imgHref"
-        if (book.opfPackage.manifest.any { it.href == resolved }) return resolved
+        val joined = if (baseDir.isEmpty()) imgHref else "$baseDir/$imgHref"
+        val normalized = normalizeRelativePath(joined)
+        if (book.opfPackage.manifest.any { it.href == normalized }) return normalized
         return null
+    }
+
+    /** 规范化相对路径：消解 `..` / `.` 段。`Text/../Images/x.png` → `Images/x.png`。 */
+    private fun normalizeRelativePath(path: String): String {
+        val out = ArrayDeque<String>()
+        for (seg in path.split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (out.isNotEmpty()) out.removeLast()
+                else -> out.addLast(seg)
+            }
+        }
+        return out.joinToString("/")
     }
 
     /**
@@ -653,7 +753,10 @@ object EpubParser {
         val opfDir = book.opfPath.substringBeforeLast('/', "")
 
         if (toc.isEmpty()) {
-            book.spine.items.forEachIndexed { i, chapter ->
+            // spine linear="no" 是辅助文档（弹注页/答案页等），EPUB 规范要求不进
+            // 线性阅读流；有 toc 时列表主体来自 toc 天然不含它们，这条无 toc 回退
+            // 路径是唯一的全量混入口。
+            book.spine.items.filter { it.linear }.forEachIndexed { i, chapter ->
                 val title = chapter.title?.takeIf { it.isNotBlank() }
                     ?: tryExtractTitleViaCore(chapter)
                     ?: if (i == 0) "封面" else "第${i + 1}章"
@@ -690,7 +793,10 @@ object EpubParser {
         for (chapter in book.spine.items) {
             val mtype = book.opfPackage.byId[chapter.id]?.mediaType.orEmpty()
             if (!mtype.contains("htm")) continue
+            // break 判定必须先于 linear 过滤：首条 toc 指向的文档本身 linear="no"
+            // 时（病态但合法）仍要在此止步，否则整本书都被扫成「卷首」。
             if (chapter.href == firstHref) break
+            if (!chapter.linear) continue
             val title = chapter.title?.takeIf { it.isNotBlank() }
                 ?: tryExtractTitleViaCore(chapter) ?: "--卷首--"
             chapters.add(
@@ -790,6 +896,21 @@ object EpubParser {
         // formatKeepImg 老链在 readChapter 路径下线（preCacheChapters 老路径暂留）。
         val structured = readChapterStructured(context, uri, chapter, containingBlockWidthPx)
         val content = if (structured.isEmpty()) "" else structured.flattenToString()
+        // **2026-05-28 BOX marker diag** —— 看 epub-compat 是否 emit Container BOX marker
+        run {
+            val boxStartCount = content.split(
+                com.morealm.epub.compat.StructuredChapterContent.BOX_START_MARKER,
+            ).size - 1
+            val boxEndCount = content.split(
+                com.morealm.epub.compat.StructuredChapterContent.BOX_END_MARKER,
+            ).size - 1
+            com.morealm.app.core.log.AppLog.info(
+                "BoxGroup/Flatten",
+                "chapter='${chapter.title}' url='${chapter.url}' len=${content.length} " +
+                    "boxStartCount=$boxStartCount boxEndCount=$boxEndCount " +
+                    "head300='${content.take(300).replace("\n", "\\n")}'",
+            )
+        }
         // P3-5b Step 2c diag：标题/cover 等多色 RichText 章 flatten 后应该含 SOH(0x01) marker
         val hasSpanMarker = content.contains('')
         if (hasSpanMarker) {
@@ -809,6 +930,53 @@ object EpubParser {
         return content
     }
     // ── Structured chapter parsing (streaming via epub-core) ─────────────
+
+    /**
+     * 解析章内 `<a href>` 目标为纯文本 —— 脚注气泡第一形态数据源。
+     *
+     * @param baseChapterUrl 链接所在章的 `chapter.url`（决定相对 href 的基准目录）
+     * @param href 排版层 tap 命中的原始 href（`file#id` / `#id` / `file`）
+     * @return 目标元素纯文本；解析失败 / 目标不存在 → null（调用方提示"未找到脚注内容"）
+     */
+    fun readLinkTargetText(
+        context: Context,
+        uri: Uri,
+        baseChapterUrl: String,
+        href: String,
+    ): String? = EpubCoreBridge.withCoreBook(context, uri) { book ->
+        FragmentTextExtractor.extract(
+            book = book,
+            baseFileHref = baseChapterUrl.substringBeforeLast("#"),
+            href = href,
+        )
+    }
+
+    /**
+     * 批量判定章内链接能否提取到目标文本。
+     *
+     * 同一章的链接共用一次 [EpubCoreBridge.withCoreBook]，避免目录/脚注密集页为每个
+     * `href` 重复进入 EPUB 打开边界。返回值保留原始 href，调用方可直接过滤 LinkRange。
+     */
+    fun findResolvableLinkHrefs(
+        context: Context,
+        uri: Uri,
+        baseChapterUrl: String,
+        hrefs: Collection<String>,
+    ): Set<String> {
+        if (hrefs.isEmpty()) return emptySet()
+        return EpubCoreBridge.withCoreBook(context, uri) { book ->
+            hrefs.asSequence()
+                .distinct()
+                .filter { href ->
+                    FragmentTextExtractor.extract(
+                        book = book,
+                        baseFileHref = baseChapterUrl.substringBeforeLast("#"),
+                        href = href,
+                    ) != null
+                }
+                .toSet()
+        } ?: emptySet()
+    }
 
     fun readChapterStructured(
         context: Context,

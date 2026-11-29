@@ -43,12 +43,18 @@ class ReaderProgressController(
      * is a no-op so unit tests / non-sync builds aren't affected.
      */
     private val onProgressSaved: suspend (Book, ReadProgress) -> Unit = { _, _ -> },
+    shared: ReaderSharedState,
+    /**
+     * 章节控制器懒引用：Chapter 与 Progress 构造互有先后（ViewModel 先建 chapter），
+     * 用 provider 打破 lateinit 注入——首次访问在 [start] 之后，此时 chapter 必已构造。
+     */
+    private val chapterProvider: () -> ReaderChapterController,
 ) {
-    // ── State ──
-    val _scrollProgress = MutableStateFlow(0)
+    // ── State（真值持有在 ReaderSharedState，这里保留原属性名减小 diff）──
+    val _scrollProgress = shared._scrollProgress
     val scrollProgress: StateFlow<Int> = _scrollProgress.asStateFlow()
 
-    val _visiblePage = MutableStateFlow(VisibleReaderPage())
+    val _visiblePage = shared._visiblePage
     val visiblePage: StateFlow<VisibleReaderPage> = _visiblePage.asStateFlow()
 
     /**
@@ -112,8 +118,9 @@ class ReaderProgressController(
     var readingStartTime: Long = System.currentTimeMillis()
     var lastStatsSaveTime: Long = readingStartTime
 
-    /** Set by chapter controller so progress can reference book/chapter state */
-    internal lateinit var chapterController: ReaderChapterController
+    /** 章节控制器（经 [chapterProvider] 懒解引用，见构造参数 KDoc）。 */
+    private val chapterController: ReaderChapterController
+        get() = chapterProvider()
 
     /**
      * 启动进度快照收集器：把 (chapterIndex, chapterPosition, scrollProgress)
@@ -126,8 +133,7 @@ class ReaderProgressController(
      *  - L2：仿真翻页 commit 后第二条回调用旧 page.index 把 scroll% 拉回 0%。
      *    debounce 300ms 把 0%→2%→0% 反弹合并为最终值，落地的是稳定态。
      *
-     * 由 [ReaderViewModel] 在 `progress.chapterController = chapter` 之后立即调用。
-     * 必须在 chapterController 注入后才能读 `currentChapterIndex` flow。
+     * 由 [ReaderViewModel] 在控制器全部构造完成后调用。
      */
     @OptIn(FlowPreview::class)
     fun start() {
@@ -248,11 +254,16 @@ class ReaderProgressController(
             val totalProgress = if (chapterCount > 0) {
                 (chapterIdx.toFloat() + scrollPct) / chapterCount
             } else 0f
+            val savedAt = System.currentTimeMillis()
             val progress = ReadProgress(
                 bookId = book.id,
                 chapterIndex = chapterIdx,
                 chapterPosition = chapterPosition,
                 totalProgress = totalProgress.coerceIn(0f, 1f),
+                // 锚点 v2：章稳定 id + 正文快照（恢复端自校验/重定位用；详 AnchorTextIndex）
+                chapterId = chapterController.chapters.value.getOrNull(chapterIdx)?.url.orEmpty(),
+                anchorSnippet = visible.anchorSnippet,
+                updatedAt = savedAt,
             )
             AppLog.debug("Progress", buildString {
                 append("saveProgress")
@@ -261,14 +272,7 @@ class ReaderProgressController(
                 append(" | scroll=${_scrollProgress.value}%")
                 append(" | total=${String.format("%.4f", totalProgress)}")
             })
-            bookRepo.saveProgress(progress)
-            bookRepo.update(book.copy(
-                lastReadChapter = chapterIdx,
-                lastReadPosition = chapterPosition,
-                lastReadAt = System.currentTimeMillis(),
-                readProgress = progress.totalProgress,
-                totalChapters = chapterCount,
-            ))
+            bookRepo.saveProgress(progress, chapterCount)
             flushReadingStats()
             // Fire-and-forget hook for WebDav progress sync. Wrapped in
             // runCatching because a network failure here must NOT bubble
@@ -292,7 +296,13 @@ class ReaderProgressController(
 
     // ── Visible Page Tracking ──
 
-    fun onVisiblePageChanged(index: Int, title: String, readProgress: String, chapterPosition: Int = 0) {
+    fun onVisiblePageChanged(
+        index: Int,
+        title: String,
+        readProgress: String,
+        chapterPosition: Int = 0,
+        anchorSnippet: String = "",
+    ) {
         if (index !in chapterController.chapters.value.indices) return
         val oldVisiblePage = _visiblePage.value
         // ── chapterPosition=0 feedback loop 守卫 ──
@@ -321,7 +331,10 @@ class ReaderProgressController(
         } else {
             chapterPosition
         }
-        _visiblePage.value = VisibleReaderPage(index, title, readProgress, keptPosition)
+        // 快照跟着被采纳的 cp 走：cp 被判定为影子上报保留旧值时，快照也保留旧的，
+        // 避免「旧 cp + 新快照」错配入库（恢复端自校验会因此失败白走一次重定位）。
+        val keptSnippet = if (keptPosition != chapterPosition) oldVisiblePage.anchorSnippet else anchorSnippet
+        _visiblePage.value = VisibleReaderPage(index, title, readProgress, keptPosition, keptSnippet)
         // 持久化由 [start] 启动的快照收集器接管，这里只更新内存 state。
         // - SCROLL 模式跨章 preview 由 collector 内 filter 拦截
         // - 同章页内变化经 distinctUntilChanged + debounce 自然合并

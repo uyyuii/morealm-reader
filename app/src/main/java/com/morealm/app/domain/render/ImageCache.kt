@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 图片 LRU 缓存，避免每次绘制都重新解码。
- * 参考 Legado ImageProvider 的动态缓存策略：
+ * 参考参照实现 ImageProvider 的动态缓存策略：
  * - 最小 50MB，最大 256MB
  * - 在 [50MB, maxMemory/4] 范围内动态选择
  *
@@ -72,6 +72,9 @@ object ImageCache {
         }
         return try {
             val opts = BitmapFactory.Options()
+            // EPUB 插图经常依赖透明通道叠在纸张/背景图上；显式固定 ARGB_8888，避免
+            // 设备或采样路径选择无 alpha 的配置后把透明区域显示成黑色方块。
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888
             if (targetWidth > 0) {
                 opts.inJustDecodeBounds = true
                 BitmapFactory.decodeFile(path, opts)
@@ -103,6 +106,7 @@ object ImageCache {
         val bytes = MobiResourceLoader.readBytes(ctx, hash, idx) ?: return null
         return try {
             val opts = BitmapFactory.Options()
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888
             if (targetWidth > 0) {
                 opts.inJustDecodeBounds = true
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -132,6 +136,7 @@ object ImageCache {
             val response = okHttpClient.newCall(reqBuilder.build()).execute()
             val bytes = response.body?.bytes() ?: return null
             val opts = BitmapFactory.Options()
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888
             if (targetWidth > 0) {
                 opts.inJustDecodeBounds = true
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -217,26 +222,29 @@ object ImageCache {
      * RUNNING_LOW 时它不收缩，导致 256MB heap 在漫画/插图 EPUB 场景下被 64MB
      * Bitmap 缓存 + Compose / ChapterProvider 的临时分配挤爆，触发 OOM。
      *
-     * 阈值与 Android 框架约定一致：
-     * - **MODERATE / BACKGROUND / UI_HIDDEN (10/40/20)**：温和回收一半
-     * - **LOW / CRITICAL (15/80)**：全清
+     * **level 值非单调，必须精确匹配不能用 `>=`**：`UI_HIDDEN(20) > RUNNING_CRITICAL(15)`，
+     * 旧代码 `level >= RUNNING_CRITICAL` 把「切后台(UI_HIDDEN)」误判成内存危急 → 每次切后台
+     * 全清图片缓存，书架封面消失（用户反馈）。按语义分组：
+     * - **RUNNING_CRITICAL(15) / COMPLETE(80)**：真危急（前台内存紧张 / 进程将被杀）→ 全清防 OOM
+     * - **RUNNING_MODERATE(5)/RUNNING_LOW(10)/UI_HIDDEN(20)/BACKGROUND(40)/MODERATE(60)**：
+     *   温和回收一半（切后台 / 一般压力，保留 LRU 近用项，回前台少 miss）
      */
     fun onTrimMemory(level: Int) {
-        when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
                 val before = cache.size()
                 cache.evictAll()
-                AppLog.info("ImageCache", "onTrimMemory($level) CRITICAL → evictAll (was ${before}KB)")
+                AppLog.info("ImageCache", "onTrimMemory($level) critical → evictAll (was ${before}KB)")
             }
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
                 val before = cache.size()
                 cache.trimToSize(cache.maxSize() / 2)
-                AppLog.info("ImageCache", "onTrimMemory($level) LOW → trim ${before}KB→${cache.size()}KB")
-            }
-            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
-                val before = cache.size()
-                cache.trimToSize(cache.maxSize() / 2)
-                AppLog.info("ImageCache", "onTrimMemory($level) MODERATE → trim ${before}KB→${cache.size()}KB")
+                AppLog.info("ImageCache", "onTrimMemory($level) moderate → trim ${before}KB→${cache.size()}KB")
             }
         }
     }

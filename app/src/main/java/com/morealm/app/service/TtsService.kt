@@ -92,7 +92,7 @@ class TtsService : MediaSessionService(), AudioManager.OnAudioFocusChangeListene
      */
     @Volatile private var keepCpuAwakePref: Boolean = false
 
-    // WakeLock: keep CPU alive when screen is off (ported from Legado)
+    // 息屏朗读时保持 CPU 运行
     private val wakeLock by lazy {
         (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "morealm:TtsService")
@@ -107,7 +107,7 @@ class TtsService : MediaSessionService(), AudioManager.OnAudioFocusChangeListene
             ?.apply { setReferenceCounted(false) }
     }
 
-    // Phone state listener: pause on incoming call (ported from Legado)
+    // 来电时暂停朗读
     private var phoneStateListener: PhoneStateListener? = null
     private var needResumeOnCallIdle = false
 
@@ -427,7 +427,7 @@ class TtsService : MediaSessionService(), AudioManager.OnAudioFocusChangeListene
      * 抢占续播所需资源。
      *
      * - **WakeLock**：仅在用户开启 [AppPreferences.ttsKeepCpuAwake] 偏好时申请。
-     *   默认关闭，和 Legado 默认行为对齐——靠 audio playback 自带的 doze 豁免，
+     *   默认关闭，和参照实现默认行为对齐——靠 audio playback 自带的 doze 豁免，
      *   不强抢 PARTIAL_WAKE_LOCK 节省电量。个别 ROM 锁屏断声问题可由用户在
      *   设置里手动启用换取稳定性。
      * - **WiFiLock**：仅在引擎类型为在线（Edge / HTTP）时申请。系统 TTS 不联网
@@ -457,7 +457,7 @@ class TtsService : MediaSessionService(), AudioManager.OnAudioFocusChangeListene
     }
 
     /**
-     * "Stupid Android 8 Oreo hack" —— 参考 Legado-MD3 的 [MediaHelp.playSilentSound]。
+     * Android 8 需要短暂静音播放以保持媒体会话连续。
      *
      * 在朗读启动瞬间播一段无声 mp3，让系统把 media button 路由（蓝牙耳机按键 / 有线耳机
      * 中键 / Android Auto 控制）锁定到本应用的 MediaSession。如果没有这一步，激进 ROM

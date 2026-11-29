@@ -24,8 +24,24 @@ class SourceRepository @Inject constructor(
      */
     suspend fun getEnabledSourcesLite() = sourceDao.getEnabledSourcesLite()
 
+    fun observeEnabledSourceUrls(): Flow<List<String>> = sourceDao.observeEnabledSourceUrls()
+
     /** O(1) count for UI / dispatcher without materializing the full source list. */
     suspend fun getEnabledSourceCount(): Int = sourceDao.getEnabledSourceCount()
+
+    /** 发现页源池。limit 传 200（见 DAO KDoc：过小会截断池让后位源永无轮换机会）。 */
+    suspend fun getExploreSourcesLite(limit: Int = 200) = sourceDao.getExploreSourcesLite(limit)
+
+    /** 发现页书源列表（分类浏览视图），见 [BookSourceDao.observeExploreSources]。 */
+    fun observeExploreSources() = sourceDao.observeExploreSources()
+
+    /** 置顶：customOrder = 当前最小值 - 1。 */
+    suspend fun moveSourceToTop(url: String) {
+        sourceDao.updateCustomOrder(url, sourceDao.getMinCustomOrder() - 1)
+    }
+
+    /** 关闭某源的发现（enabled 不变，仅从发现页隐藏）。 */
+    suspend fun disableExplore(url: String) = sourceDao.disableExplore(url)
 
     fun getAllSources(): Flow<List<BookSource>> = sourceDao.getAllSources()
 
@@ -55,7 +71,8 @@ class SourceRepository @Inject constructor(
     /** 按 URL 批量删除——不需要先 select 出 BookSource。单事务。 */
     suspend fun deleteByUrls(urls: List<String>) {
         if (urls.isEmpty()) return
-        sourceDao.deleteByUrls(urls)
+        // Older Android SQLite builds allow at most 999 bind variables per statement.
+        urls.distinct().chunked(500).forEach { sourceDao.deleteByUrls(it) }
     }
 
     fun fetchSourceJson(url: String): String {

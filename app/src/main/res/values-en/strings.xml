@@ -9,8 +9,8 @@
     <!--   ※Punctuation marks: , . ? ! : ; “ ” ‘ ’ <> [] () {} —— …… ．· — ____ /|\             -->
     <!--   ※Resource: http://developer.android.com/guide/topics/resources/string-resource.html  -->
     <!-- ======================================================================================= -->
-    
-    <!-- GENERIC 通用 --> 
+
+    <!-- GENERIC 通用 -->
     <!-- Strings for dialog "yes" button -->
     <string name="yes">Yes</string>
     <!-- Strings for dialog "no" button -->
@@ -95,7 +95,7 @@
         <!-- <string name="">Custom TTS source</string> -->
         <!-- <string name="">Edge TTS</string> -->
         <!-- <string name="">System TTS</string> -->
-        <!-- <string name="">Open system TTS settings</string> --> 
+        <!-- <string name="">Open system TTS settings</string> -->
             <!-- <string name="">System TTS engine package: System default</string> -->
                 <!-- <string name="">Select system TTS engine</string> -->
                 <!-- <string name="">Changes take effect immediately without restarting</string> -->
@@ -186,7 +186,7 @@
         <!-- <string name="">Export Theme</string> -->
         <!-- <string name="">Import Theme</string> -->
         <!-- <string name="">Export All Custom Themes (0)</string> -->
-    
+
     <!-- VISUAL 外观设置相关 -->
     <!-- Title for the language picker -->
     <!-- <string name="">Language Settings</string> -->
@@ -346,35 +346,35 @@
     <!-- <string name="">View across books, filter by time, group by books</string> -->
     <!-- <string name="">Offline Cache</string> -->
     <!-- <string name="">Download chapters in batches to support offline reading</string> -->
-    <!-- <string name="legado_migration">Legado One-click Migration</string> -->
-    <!-- <string name="">Import backup from Legado and migrate all book sources, bookshelf, and progress</string> -->
+    <!-- <string name="legado_migration">Backup Migration</string> -->
+    <!-- <string name="">Import backup from 参考实现 and migrate all book sources, bookshelf, and progress</string> -->
     <!-- <string name="desktop_widget">Desktop Widget</string> -->
     <!-- <string name="">Place "Continue Reading" on your desktop to quickly return to where you left off</string> -->
 
     <!-- WIDGET 桌面小组件相关 -->
     <string name="widget_continue_reading_label">MoRealm · Continue reading</string>
     <string name="widget_continue_reading_title">📖 Continue reading</string>
-    <string name="widget_continue_reading_desc">Show the book last read and today's read time, tap here to continue</string>
+    <string name="widget_continue_reading_desc">Show the book last read and today\'s read time, tap here to continue</string>
     <string name="widget_preview_book_title">Tap to the page last read</string>
     <string name="widget_loading">Loading...</string>
     <string name="widget_empty_title">No record yet</string>
     <string name="widget_empty_subtitle">Tap to open, pick a book and start reading in MoRealm</string>
     <string name="widget_today_read_format">Read for %1$s today</string>
 
-    <!-- ABOUT 关于 --> 
+    <!-- ABOUT 关于 -->
     <!-- <string name="about_morealm">关于墨境</string> -->
         <!-- <string name="">Features</string> -->
             <!-- <string name="">Multi-Format Support</string> -->
             <!-- <string name="">TXT, EPUB, PDF</string> -->
             <!-- <string name="">Theme System</string> -->
-            <!-- <string name="">Six built-in themes + Legado theme import</string> -->
+            <!-- <string name="">Six built-in themes + 参考实现 theme import</string> -->
             <!-- <string name="">WebDAV Syncronization</string> -->
             <!-- <string name="">Progress, Bookshelf, Book Sources, Themes</string> -->
             <!-- <string name="">Text-To-Speech (TTS)</string> -->
             <!-- <string name="">System Text-To-Speech Engine + Internal Control Panel</string> -->
             <!-- <string name="">Smart Import</string> -->
             <!-- <string name="">Automatic Folder Recognition + Batch Import</string> -->
-            <!-- <string name="">Legado Support</string> -->
+            <!-- <string name="">Source Compatibility</string> -->
             <!-- <string name="">Book Source Format + One-click Migration</string> -->
         <!-- <string name="">Founding Anniversary</string> -->
             <!-- <string name="">First release: April 19, 2026 · v1.0.0-alpha1</string> -->

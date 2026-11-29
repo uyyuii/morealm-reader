@@ -14,58 +14,65 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface BookDao {
-    @Query("SELECT * FROM books WHERE folderId IS :folderId ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE folderId IS :folderId AND inBookshelf = 1 ORDER BY lastReadAt DESC")
     fun getBooksInFolder(folderId: String?): Flow<List<Book>>
 
+    // 续读入口：不过滤 inBookshelf —— 只有真正读过（lastReadAt>0）的书才浮现，
+    // 让"试读但未加入"的书也能从续读卡 / 桌面 widget 恢复阅读。
     @Query("SELECT * FROM books ORDER BY lastReadAt DESC LIMIT 1")
     fun getLastReadBook(): Flow<Book?>
 
+    // 按 key 查：不过滤 —— 加载 / 去重必须无视在架状态。
     @Query("SELECT * FROM books WHERE id = :id")
     suspend fun getById(id: String): Book?
 
-    @Query("SELECT * FROM books ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE inBookshelf = 1 ORDER BY lastReadAt DESC")
     fun getAllBooks(): Flow<List<Book>>
 
-    @Query("SELECT * FROM books ORDER BY title COLLATE NOCASE")
+    /** 首页阅读历史：包含已实际打开的试读书，按最近访问优先排列。 */
+    @Query("SELECT * FROM books WHERE lastReadAt > 0 ORDER BY lastReadAt DESC")
+    fun getReadingHistory(): Flow<List<Book>>
+
+    @Query("SELECT * FROM books WHERE inBookshelf = 1 ORDER BY title COLLATE NOCASE")
     fun getAllBooksPaging(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId IS NULL ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM books WHERE folderId IS NULL AND inBookshelf = 1 ORDER BY title COLLATE NOCASE")
     fun getUngroupedBooksPaging(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId IS NULL ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE folderId IS NULL AND inBookshelf = 1 ORDER BY lastReadAt DESC")
     fun getUngroupedBooksByRecent(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId IS NULL ORDER BY addedAt DESC")
+    @Query("SELECT * FROM books WHERE folderId IS NULL AND inBookshelf = 1 ORDER BY addedAt DESC")
     fun getUngroupedBooksByAddTime(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId IS NULL ORDER BY format, title COLLATE NOCASE")
+    @Query("SELECT * FROM books WHERE folderId IS NULL AND inBookshelf = 1 ORDER BY format, title COLLATE NOCASE")
     fun getUngroupedBooksByFormat(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE inBookshelf = 1 ORDER BY lastReadAt DESC")
     fun getAllBooksByRecent(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books ORDER BY addedAt DESC")
+    @Query("SELECT * FROM books WHERE inBookshelf = 1 ORDER BY addedAt DESC")
     fun getAllBooksByAddTime(): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books ORDER BY format, title COLLATE NOCASE")
+    @Query("SELECT * FROM books WHERE inBookshelf = 1 ORDER BY format, title COLLATE NOCASE")
     fun getAllBooksByFormat(): PagingSource<Int, Book>
 
-    @Query("SELECT COUNT(*) FROM books WHERE folderId = :folderId")
+    @Query("SELECT COUNT(*) FROM books WHERE folderId = :folderId AND inBookshelf = 1")
     fun countByFolderId(folderId: String): Flow<Int>
 
-    @Query("SELECT * FROM books WHERE folderId = :folderId ORDER BY title COLLATE NOCASE")
+    @Query("SELECT * FROM books WHERE folderId = :folderId AND inBookshelf = 1 ORDER BY title COLLATE NOCASE")
     fun getBooksByFolderPaging(folderId: String): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId = :folderId ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE folderId = :folderId AND inBookshelf = 1 ORDER BY lastReadAt DESC")
     fun getBooksByFolderByRecent(folderId: String): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId = :folderId ORDER BY addedAt DESC")
+    @Query("SELECT * FROM books WHERE folderId = :folderId AND inBookshelf = 1 ORDER BY addedAt DESC")
     fun getBooksByFolderByAddTime(folderId: String): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE folderId = :folderId ORDER BY format, title COLLATE NOCASE")
+    @Query("SELECT * FROM books WHERE folderId = :folderId AND inBookshelf = 1 ORDER BY format, title COLLATE NOCASE")
     fun getBooksByFolderByFormat(folderId: String): PagingSource<Int, Book>
 
-    @Query("SELECT * FROM books WHERE title LIKE :keyword OR author LIKE :keyword ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE (title LIKE :keyword OR author LIKE :keyword) AND inBookshelf = 1 ORDER BY lastReadAt DESC")
     suspend fun searchBooks(keyword: String): List<Book>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -99,8 +106,19 @@ interface BookDao {
     @Query("UPDATE books SET lastCheckCount = 0 WHERE id = :id")
     suspend fun clearLastCheckCount(id: String)
 
-    /** Books eligible for batch toc refresh (web-format only, opt-in). */
-    @Query("SELECT * FROM books WHERE format = 'WEB' AND canUpdate = 1 ORDER BY lastReadAt DESC")
+    /** 显式加入 / 移出书架。inBookshelf=false = 「查看 / 试读但未加入」的临时记录，不进书架列表。 */
+    @Query("UPDATE books SET inBookshelf = :inShelf WHERE id = :id")
+    suspend fun setInBookshelf(id: String, inShelf: Boolean)
+
+    /**
+     * 清掉所有本地 TXT 书的文件指纹 → 下次打开时章节 DB 缓存判定失效，强制重新分章。
+     * 唯一调用点：用户修改「自定义章节正则」时（章节切分规则变了，缓存的目录作废）。
+     */
+    @Query("UPDATE books SET fileSize = 0, fileMtime = 0 WHERE format = 'TXT' AND localPath IS NOT NULL")
+    suspend fun invalidateTxtChapterFingerprints()
+
+    /** Books eligible for batch toc refresh (web-format only, opt-in)。仅书架内的书参与自动刷新。 */
+    @Query("SELECT * FROM books WHERE format = 'WEB' AND canUpdate = 1 AND inBookshelf = 1 ORDER BY lastReadAt DESC")
     suspend fun getRefreshableBooks(): List<Book>
 
     @Delete
@@ -115,18 +133,21 @@ interface BookDao {
     @Query("SELECT COUNT(*) FROM books")
     suspend fun count(): Int
 
-    /** Count "logical books": each folder = 1 book, each loose file = 1 book */
-    @Query("SELECT (SELECT COUNT(DISTINCT folderId) FROM books WHERE folderId IS NOT NULL) + (SELECT COUNT(*) FROM books WHERE folderId IS NULL)")
+    /** Count "logical books": each folder = 1 book, each loose file = 1 book（仅统计书架内）。 */
+    @Query("SELECT (SELECT COUNT(DISTINCT folderId) FROM books WHERE folderId IS NOT NULL AND inBookshelf = 1) + (SELECT COUNT(*) FROM books WHERE folderId IS NULL AND inBookshelf = 1)")
     suspend fun countLogicalBooks(): Int
 
-    @Query("SELECT * FROM books WHERE folderId = :folderId ORDER BY title")
+    @Query("SELECT * FROM books WHERE folderId = :folderId AND inBookshelf = 1 ORDER BY title")
     suspend fun getBooksByFolderId(folderId: String): List<Book>
 
-    @Query("SELECT * FROM books WHERE title LIKE '%' || :keyword || '%' OR author LIKE '%' || :keyword || '%' ORDER BY lastReadAt DESC")
+    @Query("SELECT * FROM books WHERE (title LIKE '%' || :keyword || '%' OR author LIKE '%' || :keyword || '%') AND inBookshelf = 1 ORDER BY lastReadAt DESC")
     suspend fun searchBooksSync(keyword: String): List<Book>
 
     @Query("SELECT * FROM books WHERE localPath = :localPath LIMIT 1")
     suspend fun findByLocalPath(localPath: String): Book?
+
+    @Query("SELECT id, localPath FROM books WHERE localPath IS NOT NULL")
+    suspend fun getLocalBookReferences(): List<com.morealm.app.domain.storage.LocalBookReference>
 
     @Query("SELECT * FROM books WHERE bookUrl = :bookUrl AND sourceUrl = :sourceUrl LIMIT 1")
     suspend fun findByBookUrl(bookUrl: String, sourceUrl: String): Book?
@@ -173,6 +194,22 @@ data class BookSourceLite(
     val bookSourceType: Int = 0,
 )
 
+data class ExploreSourceLite(
+    val bookSourceUrl: String,
+    val bookSourceName: String,
+)
+
+/**
+ * 发现页书源列表投影（对照参照实现 BookSourcePart 中发现页用到的字段）。
+ * 不携带规则 JSON blob——分类解析在用户展开某源时才按 URL 加载完整实体。
+ */
+data class ExploreSourcePart(
+    val bookSourceUrl: String,
+    val bookSourceName: String,
+    val bookSourceGroup: String?,
+    val customOrder: Int = 0,
+)
+
 @Dao
 interface BookSourceDao {
     @Query("SELECT * FROM book_sources WHERE enabled = 1 ORDER BY customOrder")
@@ -190,9 +227,49 @@ interface BookSourceDao {
     @Query("SELECT bookSourceUrl, bookSourceName, bookSourceType FROM book_sources WHERE enabled = 1 ORDER BY customOrder")
     suspend fun getEnabledSourcesLite(): List<BookSourceLite>
 
+    /** 发现页只需监听启用源 URL，避免 source 管理页切换开关后继续展示旧缓存。 */
+    @Query("SELECT bookSourceUrl FROM book_sources WHERE enabled = 1 ORDER BY customOrder")
+    fun observeEnabledSourceUrls(): Flow<List<String>>
+
     /** Fast count of enabled sources — avoid pulling 100k rows just to display a number. */
     @Query("SELECT COUNT(*) FROM book_sources WHERE enabled = 1")
     suspend fun getEnabledSourceCount(): Int
+
+    /**
+     * 发现页只调度带发现 URL 的源，完整规则在真正请求前按 URL 单条加载。
+     *
+     * [limit] 由调用方给足（发现页传 200）：截断得太小会让 customOrder 靠后的源永远
+     * 轮不到发现页，源池贫瘠时一批全挂就直接整页空。
+     */
+    @Query(
+        "SELECT bookSourceUrl, bookSourceName FROM book_sources " +
+            "WHERE enabled = 1 AND enabledExplore = 1 AND exploreUrl IS NOT NULL " +
+            "AND TRIM(exploreUrl) != '' ORDER BY customOrder LIMIT :limit"
+    )
+    suspend fun getExploreSourcesLite(limit: Int): List<ExploreSourceLite>
+
+    /**
+     * 发现页书源列表：启用 + 开了发现 + 有发现规则，按手动排序。对照参照实现
+     * bookSourceDao.flowExplore()。分组/关键字过滤在 ViewModel 内存侧做（投影
+     * 极轻，百级到千级源都远小于一屏图片的内存开销）。
+     */
+    @Query(
+        "SELECT bookSourceUrl, bookSourceName, bookSourceGroup, customOrder FROM book_sources " +
+            "WHERE enabled = 1 AND enabledExplore = 1 AND exploreUrl IS NOT NULL " +
+            "AND TRIM(exploreUrl) != '' ORDER BY customOrder"
+    )
+    fun observeExploreSources(): Flow<List<ExploreSourcePart>>
+
+    /** 置顶 = customOrder 设为全表最小值 - 1（对照参照实现 upOrder 语义）。 */
+    @Query("SELECT COALESCE(MIN(customOrder), 0) FROM book_sources")
+    suspend fun getMinCustomOrder(): Int
+
+    @Query("UPDATE book_sources SET customOrder = :order WHERE bookSourceUrl = :url")
+    suspend fun updateCustomOrder(url: String, order: Int)
+
+    /** 发现页长按「不再显示」：只关 enabledExplore，不动 enabled（搜索仍可用）。 */
+    @Query("UPDATE book_sources SET enabledExplore = 0 WHERE bookSourceUrl = :url")
+    suspend fun disableExplore(url: String)
 
     @Query("SELECT * FROM book_sources ORDER BY customOrder")
     fun getAllSources(): Flow<List<BookSource>>
@@ -261,6 +338,38 @@ interface BookGroupDao {
 
     @Query("SELECT * FROM book_groups ORDER BY sortOrder")
     suspend fun getAllGroupsSync(): List<BookGroup>
+}
+
+@Dao
+interface ShelfGroupDao {
+    @Query("SELECT * FROM shelf_groups ORDER BY sortOrder, createdAt")
+    fun getAllGroups(): Flow<List<ShelfGroup>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(group: ShelfGroup)
+
+    /** 全量关联流：书架规模（百级×组数）直接整表订阅，切 tab 零查询延迟。 */
+    @Query("SELECT * FROM shelf_group_books")
+    fun getAllRelations(): Flow<List<ShelfGroupBook>>
+
+    /** IGNORE：重复加入保留原 addedAt，不刷新入组时间。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addBooks(entries: List<ShelfGroupBook>)
+
+    @Query("DELETE FROM shelf_group_books WHERE groupId = :groupId AND bookId IN (:bookIds)")
+    suspend fun removeBooks(groupId: String, bookIds: List<String>)
+
+    @Query("DELETE FROM shelf_groups WHERE id = :id")
+    suspend fun deleteGroupRow(id: String)
+
+    @Query("DELETE FROM shelf_group_books WHERE groupId = :groupId")
+    suspend fun deleteGroupRelations(groupId: String)
+
+    @Transaction
+    suspend fun deleteGroupWithMembers(id: String) {
+        deleteGroupRelations(id)
+        deleteGroupRow(id)
+    }
 }
 
 /**
@@ -357,6 +466,41 @@ interface ReadProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun save(progress: ReadProgress)
 
+    /**
+     * books 表中的游标是书架排序/跨设备同步需要的镜像；必须与 read_progress 在同一事务
+     * 更新，并且只改进度列，避免用旧 Book 快照覆盖封面、分组或文件指纹等并发修改。
+     */
+    @Query(
+        """UPDATE books SET
+            lastReadChapter = :chapterIndex,
+            lastReadPosition = :chapterPosition,
+            lastReadAt = :updatedAt,
+            readProgress = :totalProgress,
+            totalChapters = :totalChapters
+            WHERE id = :bookId"""
+    )
+    suspend fun updateBookProgressMirror(
+        bookId: String,
+        chapterIndex: Int,
+        chapterPosition: Int,
+        updatedAt: Long,
+        totalProgress: Float,
+        totalChapters: Int,
+    )
+
+    @Transaction
+    suspend fun saveSnapshot(progress: ReadProgress, totalChapters: Int) {
+        save(progress)
+        updateBookProgressMirror(
+            bookId = progress.bookId,
+            chapterIndex = progress.chapterIndex,
+            chapterPosition = progress.chapterPosition,
+            updatedAt = progress.updatedAt,
+            totalProgress = progress.totalProgress,
+            totalChapters = totalChapters,
+        )
+    }
+
     @Query("SELECT * FROM read_progress")
     suspend fun getAllSync(): List<ReadProgress>
 }
@@ -404,7 +548,7 @@ interface ThemeDao {
  * - entity [com.morealm.app.domain.entity.ReadRecord]
  * - UI 入口（P3）：「我的 → 阅读记录」页面按 date 降序分组
  * - 写入（P2）：ReaderViewModel.onCleared / lifecycle ON_PAUSE upsert
- * - Legado 导入（P4）：LegadoImporter 备份 zip readRecord 表 → bookName fuzzy match
+ * - 参照实现导入（P4）：LegacyImporter 备份 zip readRecord 表 → bookName fuzzy match
  *
  * 与 [ReadStatsDao] 关系：ReadStats 是天级汇总（不分书），本 DAO 是天 × 书 二维。两者并存
  * 互不冲突：ReadStats 给顶栏"今日阅读 X 小时"，本 DAO 给阅读记录页面。
@@ -434,7 +578,7 @@ interface ReadRecordDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun save(record: ReadRecord)
 
-    /** Legado 批量导入 */
+    /** 参照实现批量导入 */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveAll(records: List<ReadRecord>)
 
@@ -449,6 +593,9 @@ interface ReadRecordDao {
 
 @Dao
 interface ReadStatsDao {
+    @Query("SELECT * FROM read_stats ORDER BY date DESC")
+    fun observeAll(): Flow<List<ReadStats>>
+
     @Query("SELECT * FROM read_stats WHERE date = :date")
     suspend fun getByDate(date: String): ReadStats?
 
@@ -534,6 +681,20 @@ interface HighlightDao {
     suspend fun deleteByBookId(bookId: String)
 }
 
+/** 用户高亮词（「文字上色」Phase 2）。全局生效，词唯一（去重）。 */
+@Dao
+interface HighlightWordDao {
+    @Query("SELECT * FROM highlight_words ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<HighlightWord>>
+
+    /** 词唯一：同词 REPLACE（改色号 / 去重）。 */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(word: HighlightWord)
+
+    @Query("DELETE FROM highlight_words WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
 @Dao
 interface ReplaceRuleDao {
     @Query("SELECT * FROM replace_rules WHERE enabled = 1 ORDER BY sortOrder")
@@ -558,12 +719,12 @@ interface ReplaceRuleDao {
     suspend fun getAllSync(): List<ReplaceRule>
 
     /**
-     * 与 Legado `findEnabledByContentScope` 同语义：
+     * 与参照实现 `findEnabledByContentScope` 同语义：
      *
      * 1. **scope 包含匹配** —— `LIKE '%name%'` / `LIKE '%origin%'` / NULL / 空串均放行。
-     *    Legado scope 字段允许换行 `\n` 分隔多书名 / 多源 URL（如 `示例书 C\nhttp://x.com`），
+     *    参照实现 scope 字段允许换行 `\n` 分隔多书名 / 多源 URL（如 `示例书\nhttp://x.com`），
      *    必须用 LIKE 才能命中；早先 `=` 精确匹配会让一键搬家来的多 scope 规则全部漏掉。
-     * 2. **excludeScope 反向排除** —— Legado 用同一字段做"排除清单"，被排除的书 / 源
+     * 2. **excludeScope 反向排除** —— 参照实现用同一字段做"排除清单"，被排除的书 / 源
      *    不应用规则。NULL / 空串视为"不排除任何书"。
      * 3. **scopeContent = 1** —— 内联到 SQL 而非 Kotlin filter，让该方法直接产出
      *    "可应用于正文的有效规则"，调用方无需再次 filter。
@@ -580,7 +741,7 @@ interface ReplaceRuleDao {
     fun findEnabledByContentScope(name: String, origin: String): List<ReplaceRule>
 
     /**
-     * 与 Legado `findEnabledByTitleScope` 同语义。SQL 与 [findEnabledByContentScope]
+     * 与参照实现 `findEnabledByTitleScope` 同语义。SQL 与 [findEnabledByContentScope]
      * 几乎一致，差异在 `scopeTitle = 1`（仅取被勾选"作用于标题"的规则）。
      *
      * 拆成两个方法而不是 union，是因为 ContentProcessor 对 title 和 content 走不同

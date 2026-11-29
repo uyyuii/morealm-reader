@@ -53,7 +53,7 @@ import com.morealm.app.ui.reader.renderer.hitTestPageRough
  *   把上面的 `SimulationParams` 转给 SimulationReadView
  * - **本文件** — Compose 侧组装 `SimulationParams` 的 remember 块
  *
- * 等价于 Legado MD3 的 `delegate/SimulationPageDelegate.kt`（612 行）的 Compose 版本。
+ * 等价于成熟开源阅读器仿真翻页代理的 Compose 版本。
  *
  * # 调用方式
  *
@@ -96,9 +96,14 @@ internal fun rememberSimulationParams(
      * 当前章节的下划线 spans（kind=2）渲染数据。透传到 SimulationParams 让
      * SimulationPager 渲染 bitmap 时画下划线。
      */
-    underlineSpans: List<com.morealm.app.ui.reader.renderer.HighlightSpan>,
-    onProgress: (Int) -> Unit,
-    onTapCenter: () -> Unit,
+     underlineSpans: List<com.morealm.app.ui.reader.renderer.HighlightSpan>,
+     onProgress: (Int) -> Unit,
+     controlsVisible: Boolean,
+     onTapCenter: () -> Unit,
+    /** 点击九宫格动作矩阵（ReaderTapZones 生效网格），透传 SimulationParams。 */
+    tapGrid: List<String> = com.morealm.app.ui.reader.ReaderTapZones.DEFAULT_GRID,
+    /** 九宫格扩展动作出口（prev_chapter/next_chapter/tts/bookmark）。 */
+    onZoneAction: ((String) -> Unit)? = null,
     onImageClick: (String) -> Unit,
     /** 设新 highlight action target（旧 var 等价：`highlightActionTarget = ...`） */
     setHighlightActionTarget: (Highlight?) -> Unit,
@@ -142,6 +147,8 @@ internal fun rememberSimulationParams(
         // bitmap 不会按新数据重出 → 看不到刚划的高亮。
         highlightSpans,
         textColorSpans,
+        // 点击区域配置变化 → params 重建 → SimulationReadView 拿到新网格
+        tapGrid,
     ) {
         if (pageAnimType == PageAnimType.SIMULATION && pages.isNotEmpty()) {
             SimulationParams(
@@ -165,8 +172,9 @@ internal fun rememberSimulationParams(
                         (renderPageCount - 1).coerceAtLeast(0),
                     )
                 },
-                canTurn = { displayIndex, direction ->
-                    when (direction) {
+                 canTurn = { displayIndex, direction ->
+                     if (controlsVisible) return@SimulationParams false
+                     when (direction) {
                         ReaderPageDirection.PREV -> pageFactory.hasPrev(displayIndex)
                         ReaderPageDirection.NEXT -> pageFactory.hasNext(displayIndex)
                         ReaderPageDirection.NONE -> false
@@ -186,7 +194,9 @@ internal fun rememberSimulationParams(
                 onFillPage = { displayIndex, direction ->
                     coordinator.commitPageTurn(displayIndex, direction) { setReaderPageIndex(it) }
                 },
-                onTapCenter = onTapCenter,
+                 onTapCenter = if (controlsVisible) ({}) else onTapCenter,
+                tapGrid = tapGrid,
+                onZoneAction = if (controlsVisible) null else onZoneAction,
                 onSingleTap = if (chapterHighlights.isEmpty()) null else { offset ->
                     val page = coordinator.getPageAt(coordinator.lastSettledDisplayPage)
                     val pos = chapterPositionAt(page, offset.x, offset.y)

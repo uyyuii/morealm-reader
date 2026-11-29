@@ -6,6 +6,7 @@ import com.morealm.app.domain.db.SearchBookCacheDao
 import com.morealm.app.domain.entity.Book
 import com.morealm.app.domain.entity.BookChapter
 import com.morealm.app.domain.entity.BookSource
+import com.morealm.app.domain.entity.ReadProgress
 import com.morealm.app.domain.entity.SearchBook
 import com.morealm.app.domain.entity.SearchBookCache
 import com.morealm.app.domain.preference.AppPreferences
@@ -141,7 +142,7 @@ class ChangeSourceController(
      * `getChapterListAwait`。 key = origin + bookUrl。生命周期与对话框同步：
      * [closePicker] 清空。
      *
-     * 注意：v1 不在搜索阶段预拉所有候选 toc（与 Legado changeSourceLoadToc 配置项不同），
+     * 注意：v1 不在搜索阶段预拉所有候选 toc（与参照实现 changeSourceLoadToc 配置项不同），
      * 只在用户选定某候选后即时拉一次并写入此 cache —— 既减少无效请求，也保证应用换源时有 toc。
      */
     private val tocCache = ConcurrentHashMap<String, List<ChapterResult>>()
@@ -224,9 +225,19 @@ class ChangeSourceController(
             }
 
             // Step 2: 拉/复用新 toc。
+            //
+            // **不包整体 withTimeout**（2026-06-02 修「换源总返回空目录」）：原先用
+            // getSourceSearchTimeoutMs()（30s，语义是单源「搜索」超时）裹住整本目录抓取。但目录
+            // 常分几十页（如某书 1530 章 ≈ 77 页），逐页累加必然 > 30s → withTimeout 到点抛
+            // TimeoutCancellationException → 已抓到的上千章被整体丢弃 + 不写 tocCache → 用户反复
+            // 点反复重抓反复超时，表现为「换源永远空目录」。
+            // 关键：withTimeout 抛异常时局部 chapterList 丢失，拿不到「已抓的部分」；只有**不包它**，
+            // BookChapterList 内部「单页失败 break → return 已抓章节」的容错才能真正生效。
+            // 单请求不会无限挂：全局 okHttpClient 已配 callTimeout(60s)/readTimeout(60s) 兜底，
+            // 翻页有 nextUrlList 去重防死循环。
             val cacheKey = candidate.sourceUrl + "|" + sb.bookUrl
             val newToc: List<ChapterResult> = try {
-                tocCache[cacheKey] ?: withTimeout(prefs.getSourceSearchTimeoutMs()) {
+                tocCache[cacheKey] ?: run {
                     // 根因：搜索结果 sb.tocUrl 永远为空（BookList 不读 tocUrl，搜索规则也没有这字段），
                     // 很多源详情页 URL ≠ 目录页 URL（详情 /book/123，目录 /book/123/chapters）。
                     // 直接拿 bookUrl 当 tocUrl 跑 chapterList 规则会大概率匹配不到元素 → 空目录。
@@ -315,13 +326,43 @@ class ChangeSourceController(
                 hasDetail = true,
             )
             bookRepo.update(updated)
+
+            // Step 5.1: 同步覆写 read_progress —— 少了这一步，上面的章节匹配等于没做。
+            //   恢复游标（resolveReaderResumeCursor）按 `progress.updatedAt >= book.lastReadAt`
+            //   整份二选一。换源只写 Book 而不动进度表时，进度表仍留着换源前的时间戳，
+            //   于是 useProgress=true → 取旧 progress.chapterIndex，newIndex 被丢弃；
+            //   兜底的 chapterId 自校验也救不回来（存的是旧源章 url，新目录里找不到）。
+            //   净效果：换源后停在旧序号。
+            //   顺带清掉两个跨源无意义的残留：chapterPosition（旧章字符偏移）与
+            //   anchorSnippet（旧源正文快照，留着会让锚点自愈拿旧文本去新正文里搜）。
+            //   saveProgress 内部事务会把位置镜像回 books 表，与上面的 update 同值不冲突。
+            val newChapterId = newChapters.getOrNull(newIndex)?.url.orEmpty()
+            runCatching {
+                bookRepo.saveProgress(
+                    ReadProgress(
+                        bookId = book.id,
+                        chapterIndex = newIndex,
+                        chapterPosition = 0,
+                        chapterOffset = 0f,
+                        totalProgress = newIndex.toFloat() / newToc.size.coerceAtLeast(1),
+                        chapterId = newChapterId,
+                        anchorSnippet = "",
+                    ),
+                    totalChapters = newToc.size,
+                )
+            }.onFailure {
+                // 换源主流程已成功，进度覆写失败不该让整次换源失败回滚。
+                AppLog.warn("ChangeSource", "saveProgress after switch failed: ${it.message}")
+            }
+
             _isPickerVisible.value = false
             cancelSearch()
             tocCache.clear()
             AppLog.info(
                 "ChangeSource",
                 "Switched '${updated.title}' to ${updated.originName} (${updated.bookUrl}); " +
-                    "chapter $oldIndex → $newIndex (${newToc.size} total)"
+                    "chapter $oldIndex → $newIndex (${newToc.size} total); " +
+                    "progress chapterId='${newChapterId.take(60)}'"
             )
             onApplied(updated)
         }
@@ -426,7 +467,7 @@ class ChangeSourceController(
                 searchRepo.searchOnlineSource(source, keyword)
             }
             val elapsed = System.currentTimeMillis() - startTime
-            // 候选过滤策略 —— 与 Legado MD3 行为对齐，比旧实现更宽松：
+            // 候选过滤策略 —— 与参照实现 MD3 行为对齐，比旧实现更宽松：
             //
             // 旧版 bug：
             //   1) `it.name.contains(keyword) || keyword.contains(it.name)` 反向 contains

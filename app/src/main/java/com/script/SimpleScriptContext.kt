@@ -1,10 +1,5 @@
-/*
- * Decompiled with CFR 0.152.
- */
 package com.script
 
-import com.script.ScriptContext.Companion.ENGINE_SCOPE
-import com.script.ScriptContext.Companion.GLOBAL_SCOPE
 import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.io.Reader
@@ -12,98 +7,73 @@ import java.io.Writer
 
 open class SimpleScriptContext(
     private var engineScope: Bindings = SimpleBindings(),
-    override var errorWriter: Writer = PrintWriter(System.err, true),
+    override var writer: Writer = PrintWriter(System.out, true),
     override var reader: Reader = InputStreamReader(System.`in`),
-    override var writer: Writer = PrintWriter(System.out, true)
+    override var errorWriter: Writer = PrintWriter(System.err, true)
 ) : ScriptContext {
     private var globalScope: Bindings? = null
 
+    override val scopes: List<Int>
+        get() = SCOPE_ORDER
+
     override fun setBindings(bindings: Bindings?, scope: Int) {
         when (scope) {
-            ENGINE_SCOPE -> {
-                if (bindings == null) {
-                    throw NullPointerException("Engine scope cannot be null.")
-                }
+            ScriptContext.ENGINE_SCOPE -> {
                 engineScope = bindings
-                return
+                    ?: throw NullPointerException("Engine scope cannot be null.")
             }
 
-            GLOBAL_SCOPE -> {
-                globalScope = bindings
-                return
-            }
+            ScriptContext.GLOBAL_SCOPE -> globalScope = bindings
+            else -> invalidScope(scope)
         }
-        throw IllegalArgumentException("Invalid scope value.")
     }
 
     override fun getAttribute(name: String): Any? {
-        return if (engineScope.containsKey(name)) {
-            this.getAttribute(name, ENGINE_SCOPE)
-        } else if (globalScope?.containsKey(name) == true) {
-            this.getAttribute(name, GLOBAL_SCOPE)
-        } else {
-            null
-        }
+        if (engineScope.containsKey(name)) return engineScope[name]
+        val global = globalScope
+        return if (global != null && global.containsKey(name)) global[name] else null
     }
 
-    override fun getAttribute(name: String, scope: Int): Any? {
-        when (scope) {
-            ENGINE_SCOPE -> {
-                return engineScope[name]
-            }
-
-            GLOBAL_SCOPE -> {
-                return globalScope?.get(name)
-            }
-        }
-        throw IllegalArgumentException("Illegal scope value.")
+    override fun getAttribute(name: String, scope: Int): Any? = when (scope) {
+        ScriptContext.ENGINE_SCOPE -> engineScope[name]
+        ScriptContext.GLOBAL_SCOPE -> globalScope?.get(name)
+        else -> invalidScope(scope)
     }
 
-    override fun removeAttribute(name: String, scope: Int): Any? {
-        when (scope) {
-            ENGINE_SCOPE -> {
-                return getBindings(ENGINE_SCOPE)?.remove(name)
-            }
-
-            GLOBAL_SCOPE -> {
-                return getBindings(GLOBAL_SCOPE)?.remove(name)
-            }
-        }
-        throw IllegalArgumentException("Illegal scope value.")
+    override fun removeAttribute(name: String, scope: Int): Any? = when (scope) {
+        ScriptContext.ENGINE_SCOPE -> engineScope.remove(name)
+        ScriptContext.GLOBAL_SCOPE -> globalScope?.remove(name)
+        else -> invalidScope(scope)
     }
 
     override fun setAttribute(name: String, value: Any?, scope: Int) {
         when (scope) {
-            ENGINE_SCOPE -> engineScope[name] = value
-            GLOBAL_SCOPE -> globalScope?.put(name, value)
-            else -> throw IllegalArgumentException("Illegal scope value.")
+            ScriptContext.ENGINE_SCOPE -> engineScope[name] = value
+            ScriptContext.GLOBAL_SCOPE -> globalScope?.set(name, value)
+            else -> invalidScope(scope)
         }
     }
 
-    override fun getAttributesScope(name: String): Int {
-        return if (engineScope.containsKey(name)) {
-            ENGINE_SCOPE
-        } else if (globalScope?.containsKey(name) == true) {
-            GLOBAL_SCOPE
-        } else {
-            -1
-        }
+    override fun getAttributesScope(name: String): Int = when {
+        engineScope.containsKey(name) -> ScriptContext.ENGINE_SCOPE
+        globalScope?.containsKey(name) == true -> ScriptContext.GLOBAL_SCOPE
+        else -> -1
     }
 
-    override fun getBindings(scope: Int): Bindings? {
-        if (scope == ENGINE_SCOPE) {
-            return engineScope
-        }
-        if (scope == GLOBAL_SCOPE) {
-            return globalScope
-        }
-        throw IllegalArgumentException("Illegal scope value.")
+    override fun getBindings(scope: Int): Bindings? = when (scope) {
+        ScriptContext.ENGINE_SCOPE -> engineScope
+        ScriptContext.GLOBAL_SCOPE -> globalScope
+        else -> invalidScope(scope)
     }
 
-    override val scopes: List<Int>
-        get() = Companion.scopes
+    private fun invalidScope(scope: Int): Nothing {
+        throw IllegalArgumentException("Invalid scope value: $scope")
+    }
 
     companion object {
-        private val scopes = listOf(ENGINE_SCOPE, GLOBAL_SCOPE)
+        private val SCOPE_ORDER = listOf(
+            ScriptContext.ENGINE_SCOPE,
+            ScriptContext.GLOBAL_SCOPE
+        )
     }
 }

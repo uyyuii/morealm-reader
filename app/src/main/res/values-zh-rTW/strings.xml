@@ -3,14 +3,14 @@
     <string name="app_name">墨境</string>
     <string name="app_description">線下閱讀器 · 自訂排版引擎</string>
     <string name="privacy_notice">墨境是一款線下閱讀工具。App 不提供任何內容，使用者對自行匯入的文件和配置負責。</string>
-    
+
     <!-- ======================================================================================= -->
     <!-- 備注：全文使用台灣繁體中文和全形符號，如果字母和數字前後有漢字，記得添加一個半形空格。          -->
     <!--   ※符號:，。？！、；：「『』」【】［］《》（）～ —— …… ＊・｜﹁﹃﹄﹂                       -->
     <!--   ※幫助資源: http://developer.android.com/guide/topics/resources/string-resource.html   -->
     <!-- ======================================================================================= -->
 
-    <!-- GENERIC 通用 --> 
+    <!-- GENERIC 通用 -->
     <!-- 對話框【是】按鈕的字串 -->
     <string name="yes">是</string>
     <!-- 對話框【否】按鈕的字串 -->
@@ -95,7 +95,7 @@
         <!-- <string name="">自訂朗讀源</string> -->
         <!-- <string name="">Edge TTS</string> -->
         <!-- <string name="">系統 TTS</string> -->
-        <!-- <string name="">打開系統 TTS 設定</string> --> 
+        <!-- <string name="">打開系統 TTS 設定</string> -->
             <!-- <string name="">系統 TTS 引擎包：跟隨系統預設</string> -->
                 <!-- <string name="">選擇系統 TTS 引擎</string> -->
                 <!-- <string name="">改動後即時生效，無需重啟。</string> -->
@@ -186,7 +186,7 @@
         <!-- <string name="">匯出主題</string> -->
         <!-- <string name="">匯入主題</string> -->
         <!-- <string name="">匯出全部自訂主題 (0)</string> -->
-    
+
     <!-- VISUAL 外觀設定相關 -->
     <!-- Title for the language picker -->
     <!-- <string name="">語言設定：</string> -->
@@ -346,8 +346,8 @@
     <!-- <string name="">跨書查看、按時間過濾、按書分組</string> -->
     <!-- <string name="">離線快取</string> -->
     <!-- <string name="">批次下載章節，支援離線閱讀</string> -->
-    <!-- <string name="">Legado 一鍵搬家</string> -->
-    <!-- <string name="">匯入Legado備份，書源、書架、進度全部遷移</string> -->
+    <!-- <string name="">備份遷移</string> -->
+    <!-- <string name="">匯入相容備份，書源、書架、進度全部遷移</string> -->
     <!-- <string name="">桌面小元件</string> -->
     <!-- <string name="">把「繼續閱讀」放到桌面，一鍵回到上次位置</string> -->
 
@@ -361,20 +361,20 @@
     <string name="widget_empty_subtitle">點此打開墨境，挑一本書開始</string>
     <string name="widget_today_read_format">今日已讀 %1$s</string>
 
-    <!-- ABOUT 關於 --> 
+    <!-- ABOUT 關於 -->
     <!-- <string name="about_morealm">關於墨境</string> -->
         <!-- <string name="">特性</string> -->
             <!-- <string name="">多格式支援</string> -->
             <!-- <string name="">TXT、EPUB、PDF</string> -->
             <!-- <string name="">主題系統</string> -->
-            <!-- <string name="">六套內建主題 + Legado 主題匯入</string> -->
+            <!-- <string name="">六套內建主題 + 参考实现 主題匯入</string> -->
             <!-- <string name="">WebDAV 同步</string> -->
             <!-- <string name="">進度、書架、書源、主題</string> -->
             <!-- <string name="">文字轉語音</string> -->
             <!-- <string name="">系統朗讀引擎 + 書內控制面板</string> -->
             <!-- <string name="">智慧匯入</string> -->
             <!-- <string name="">資料夾自動識別 + 批次匯入</string> -->
-            <!-- <string name="">Legado 相容</string> -->
+            <!-- <string name="">参考实现 相容</string> -->
             <!-- <string name="">書源格式 + 一鍵搬家</string> -->
         <!-- <string name="">創立紀念</string> -->
             <!-- <string name="">首個版本：2026 年 4 月 19 日 · v1.0.0-alpha1</string> -->

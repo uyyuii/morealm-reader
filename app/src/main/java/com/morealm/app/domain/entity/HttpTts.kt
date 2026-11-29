@@ -6,17 +6,17 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * HTTP TTS engine configuration — compatible with Legado httpTTS format.
+ * HTTP TTS engine configuration — compatible with 参照实现 httpTTS format.
  *
  * URL template supports:
  * - {{speakText}} — the text to speak
  * - {{speakSpeed}} — speed multiplier (0.5-2.0)
  * - {{speakVoice}} — voice name
- * - {{encode}}    — URLEncoder.encode(speakText)（Legado 兼容）
+ * - {{encode}}    — URLEncoder.encode(speakText)（参照实现兼容）
  *
  * Response should be audio data (MP3/WAV/PCM).
  *
- * v26 新增字段（与 Legado [外部开源阅读器实现] 对齐）：
+ * v26 新增字段（与参考实现对齐）：
  * - [loginUrl] / [loginUi]：可选登录 URL 与 LoginUi JSON，用于鉴权类源
  * - [loginCheckJs]：响应预检 JS（鉴权失败时可触发重试登录）
  * - [concurrentRate]：并发限速字符串，形如 "1/1000"，由 ConcurrentRateLimiter 解析
@@ -48,7 +48,7 @@ private val httpTtsHeaderJson by lazy {
 }
 
 /**
- * 解析 [HttpTts.header] —— Legado 兼容格式：JSON 对象 `{ "K": "V" }`。
+ * 解析 [HttpTts.header] —— 参照实现兼容格式：JSON 对象 `{ "K": "V" }`。
  * 解析失败 / null / 空串都返回 null，调用方按需 fallback。
  */
 fun HttpTts.parseHeaderMap(): Map<String, String>? {

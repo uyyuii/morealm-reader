@@ -39,6 +39,12 @@ fun ReplaceRuleScreen(
 ) {
     val moColors = LocalMoRealmColors.current
     val rules by viewModel.allRules.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { message ->
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingRuleId by remember { mutableStateOf<String?>(null) }
     /**
@@ -53,7 +59,7 @@ fun ReplaceRuleScreen(
         if (kindFilter == null) rules else rules.filter { it.kind == kindFilter }
     }
 
-    // 导入：兼容 MoRealm bundle / Legado 新格式 / Yuedu 老格式 / 单条 / 数组。
+    // 导入：兼容 MoRealm bundle / 参照实现新格式 / Yuedu 老格式 / 单条 / 数组。
     // 检测/解析逻辑都封在 ViewModel.parseRules 里，这里只管 SAF。
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()

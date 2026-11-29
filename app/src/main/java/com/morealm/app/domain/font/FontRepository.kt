@@ -19,8 +19,8 @@ import javax.inject.Singleton
  *   2) EXTERNAL   ：用户用 OpenDocumentTree 选的文件夹，URI 存在 AppPreferences.fontFolderUri
  *      只读扫描（.ttf / .otf），不复制
  *
- * Typeface 加载逻辑 [loadTypeface] 参考 Legado
- * `ChapterProvider.getTypeface()` (legado/.../ui/book/read/page/provider/ChapterProvider.kt:207)：
+ * Typeface 加载逻辑 [loadTypeface] 参考成熟开源阅读器的
+ * 章节排版器字体加载实现：
  *   - content URI + Android O+：openFileDescriptor + Typeface.Builder(fd)
  *   - file URI / 绝对路径   ：Typeface.createFromFile
  *   - 加载失败兜底返回 [Typeface.SANS_SERIF]，由调用方决定是否清空 path
@@ -34,7 +34,7 @@ class FontRepository @Inject constructor(
         File(context.filesDir, "fonts").also { if (!it.exists()) it.mkdirs() }
     }
 
-    /** 仅匹配 .ttf / .otf，与 Legado FontSelectDialog.fontRegex 对齐（不含 .ttc 集合字体）。 */
+    /** 仅匹配 .ttf / .otf，与参照实现 FontSelectDialog.fontRegex 对齐（不含 .ttc 集合字体）。 */
     private val fontRegex = Regex("(?i).*\\.[ot]tf")
 
     /**
@@ -165,7 +165,7 @@ class FontRepository @Inject constructor(
      *   3) 默认 [Typeface.DEFAULT]
      *
      * 注意：会抛吞掉 IO 异常，**不会** suspend / 触发 DataStore 写入；调用方需要在
-     * 加载失败后自己决定是否清空 customFontPath（参考 Legado runCatching+save 模式）。
+     * 加载失败后自己决定是否清空 customFontPath（参考参照实现 runCatching+save 模式）。
      * 是否成功用返回 != Typeface.SANS_SERIF（且 customFontPath 非空时）来判断不太准确，
      * 调用方应该自己用 [tryLoadFontFile] 试探。
      */
@@ -242,8 +242,35 @@ class FontRepository @Inject constructor(
     }
 
     /**
+     * 把 EPUB `@font-face` 的 `local("…")` 名映射到打包 asset / 系统 Typeface。
+     *
+     * 覆盖 EPUB 常引用的中文系统字体名（宋体/楷体/黑体/仿宋/准圆 及别名 / 短码 / 罗马名）。命中
+     * 返回对应 Typeface（asset 缺失时回落 Android 内建 SERIF/SANS）；无系统等价的特殊装饰字体
+     * 返回 null，由 caller 继续 fallback。修「EPUB `src: local(系统字体), url(未打包)` 链全废」。
+     */
+    fun resolveSystemFontByName(localName: String): Typeface? {
+        val raw = localName.trim()
+        if (raw.isEmpty()) return null
+        val n = raw.lowercase()
+        fun has(vararg keys: String): Boolean = keys.any { raw.contains(it) || n.contains(it) }
+        return when {
+            has("楷") || n.contains("kai") || n == "kt" ->
+                loadAssetTypeface("kaiti") ?: Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+            has("仿宋") || n.contains("fangsong") || n == "fs" ->
+                loadAssetTypeface("fangsong") ?: Typeface.SERIF
+            has("黑", "雅黑") || n.contains("hei") || n.contains("gothic") || n == "ht" ->
+                loadAssetTypeface("noto_sans_sc") ?: Typeface.SANS_SERIF
+            has("圆") || n.contains("yuan") || n == "yt" ->
+                Typeface.SANS_SERIF
+            has("宋", "明") || n.contains("song") || n.contains("mincho") || n.contains("ming") || n == "st" ->
+                loadAssetTypeface("noto_serif_sc") ?: Typeface.SERIF
+            else -> null
+        }
+    }
+
+    /**
      * 加载一个字体路径为 [Typeface]，加载失败返回 null（**不** 兜底，让调用方决策）。
-     * 参考 Legado ChapterProvider.getTypeface()。
+     * 参考参照实现 ChapterProvider.getTypeface()。
      */
     fun tryLoadFontFile(path: String): Typeface? = runCatching {
         when {
@@ -282,17 +309,25 @@ class FontRepository @Inject constructor(
         val dir = File(context.cacheDir, "epub_fonts").apply { if (!exists()) mkdirs() }
         val sanitizedKey = sanitizeFileName(cacheKey)
         val file = File(dir, "$sanitizedKey.ttf")
-        return try {
-            // 同 key 已落盘则复用，避免重复 I/O（同一本书同字体多章共享）
-            if (!file.exists() || file.length() != bytes.size.toLong()) {
-                file.outputStream().use { it.write(bytes) }
+        // Typeface.createFromFile 在单本 EPUB 多个嵌入字体连续加载 / 低端设备压力下会偶发失败
+        // （抛异常，或返回 Typeface.DEFAULT 这种"看似成功实为 fallback"的结果），表现为
+        // "部分字体没生效、整页字体割裂、重启时好时坏"。重试 + 显式判 DEFAULT（对齐 importFromUri
+        // 校验）让瞬时失败 / 残缺缓存文件可在同次构建内恢复。
+        repeat(3) { attempt ->
+            try {
+                // 同 key 已落盘且大小一致则复用，避免重复 I/O（同一本书同字体多章共享）
+                if (!file.exists() || file.length() != bytes.size.toLong()) {
+                    file.outputStream().use { it.write(bytes) }
+                }
+                val tf = Typeface.createFromFile(file)
+                if (tf != null && tf !== Typeface.DEFAULT) return tf
+            } catch (t: Throwable) {
+                AppLog.warn("FontRepository", "tryLoadFontBytes key=$cacheKey attempt=$attempt 失败: ${t.localizedMessage}", t)
             }
-            Typeface.createFromFile(file)
-        } catch (t: Throwable) {
-            AppLog.warn("FontRepository", "tryLoadFontBytes key=$cacheKey 失败: ${t.localizedMessage}", t)
-            file.delete()
-            null
+            // 本轮失败（异常 / null / DEFAULT）→ 删可能残缺的缓存文件，下一轮重写重试
+            runCatching { file.delete() }
         }
+        return null
     }
 
     // ─── 工具 ──────────────────────────────────────────────────────────────

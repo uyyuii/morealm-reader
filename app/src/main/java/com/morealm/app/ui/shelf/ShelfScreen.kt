@@ -16,10 +16,17 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,13 +45,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.morealm.app.domain.entity.Book
 import com.morealm.app.domain.entity.BookFormat
 import com.morealm.app.domain.entity.BookGroup
+import com.morealm.app.domain.entity.ShelfGroup
 import com.morealm.app.presentation.shelf.FolderImportState
+import com.morealm.app.presentation.shelf.ImportPhase
+import com.morealm.app.presentation.shelf.ShelfImportFocusTarget
+import com.morealm.app.presentation.shelf.aggregateShelfReadingState
+import com.morealm.app.presentation.shelf.matchesShelfFilter
+import com.morealm.app.presentation.shelf.resolveShelfImportFocusIndex
+import com.morealm.app.presentation.shelf.shelfReadingState
 import com.morealm.app.ui.theme.LocalMoRealmColors
 import com.morealm.app.presentation.shelf.ShelfViewModel
 import com.morealm.app.ui.widget.ShelfGridSkeleton
@@ -52,9 +67,8 @@ import com.morealm.app.ui.widget.ThemedSnackbarHost
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ShelfScreen(
     onBookClick: (String) -> Unit,
@@ -71,6 +85,11 @@ fun ShelfScreen(
     onBookOpen: ((Book) -> Unit)? = null,
     /** Navigate to the auto-grouping rule editor in Profile. */
     onNavigateAutoGroupRules: () -> Unit = {},
+    /**
+     * false = 隐藏「继续阅读」大卡（首页 tab 已承载该入口，书架 tab 不重复展示）。
+     * 默认 true 保持旧调用方零迁移。
+     */
+    showContinueReading: Boolean = true,
     viewModel: ShelfViewModel = hiltViewModel(),
 ) {
     val allBooks by viewModel.books.collectAsStateWithLifecycle()
@@ -101,8 +120,11 @@ fun ShelfScreen(
     // AppPreferences，下次进入应用直接看到上次的视图模式。
     val shelfViewMode by viewModel.shelfViewMode.collectAsStateWithLifecycle()
     val isListView = shelfViewMode == "list"
+    val shelfListState = rememberLazyListState()
+    val shelfGridState = rememberLazyGridState()
     // Folder navigation state: null = root (show all groups + ungrouped)
     var currentFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var shelfFilter by rememberSaveable { mutableStateOf("all") }
 
     // Inline search
     var showDeleteFolderConfirm by remember { mutableStateOf<String?>(null) }
@@ -128,6 +150,10 @@ fun ShelfScreen(
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    // 书架可见 → 触发每进程一次的自动刷新（见 ShelfViewModel.onShelfVisible KDoc：
+    // 恢复直进阅读器时不再与恢复关键路径抢资源，返回书架才刷）。
+    LaunchedEffect(viewModel) { viewModel.onShelfVisible() }
+
     // 外层（如 PillNavigationBar 长按"书架" tab 弹分组菜单）通过 ViewModel 的
     // navigateToFolder SharedFlow 请求切到指定分组；这里订阅后直接写回
     // currentFolderId。同时把 batchMode / showSearch 等"妨碍跳转可见性"的状态
@@ -148,10 +174,20 @@ fun ShelfScreen(
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showMoveToGroupDialog by remember { mutableStateOf(false) }
     var showRenameGroupDialog by remember { mutableStateOf<String?>(null) }
+    // ── 书架 tab 自定义分组（ShelfGroup 多对多；与上面的文件夹体系并存）──
+    val shelfGroups by viewModel.shelfGroups.collectAsStateWithLifecycle()
+    val shelfGroupBookIds by viewModel.shelfGroupBookIds.collectAsStateWithLifecycle()
+    val hiddenSmartTabs by viewModel.hiddenSmartTabs.collectAsStateWithLifecycle()
+    var showCreateShelfGroupDialog by remember { mutableStateOf(false) }
+    var renameShelfGroupTarget by remember { mutableStateOf<ShelfGroup?>(null) }
+    var deleteShelfGroupTarget by remember { mutableStateOf<ShelfGroup?>(null) }
+    var showAddToShelfGroupDialog by remember { mutableStateOf(false) }
+    var showManageShelfGroupsDialog by remember { mutableStateOf(false) }
     val allGroups by viewModel.allGroups.collectAsStateWithLifecycle()
     val folderBookCounts by viewModel.folderBookCounts.collectAsStateWithLifecycle()
     val folderCoverUrls by viewModel.folderCoverUrls.collectAsStateWithLifecycle()
     val folderImportState by viewModel.folderImportState.collectAsStateWithLifecycle()
+    val importFocusTarget by viewModel.importFocusTarget.collectAsStateWithLifecycle()
     // 后台 toc 刷新状态：顶栏铃铛旋转 + 红点显示。两个 flow 都来自 ShelfRefreshController
     // / books 派生，没有额外订阅成本。
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
@@ -170,8 +206,16 @@ fun ShelfScreen(
         if (!showSearch) viewModel.setSearchQuery("")
     }
 
-    LaunchedEffect(folderImportState.running, folderImportState.message, folderImportState.error) {
-        if (!folderImportState.running && folderImportState.message.isNotBlank()) {
+    LaunchedEffect(folderImportState.running, folderImportState.phase, folderImportState.message, folderImportState.error) {
+        // 终态停留 3.5s 让用户看清"完成 N 本"再自动隐藏；Bus state 同步 reset 防止
+        // 重进书架还残留旧的 Done 状态。
+        val terminal = !folderImportState.running &&
+            (folderImportState.phase == com.morealm.app.presentation.shelf.ImportPhase.Done ||
+                folderImportState.phase == com.morealm.app.presentation.shelf.ImportPhase.Error)
+        if (terminal) {
+            delay(3500)
+            viewModel.resetFolderImportState()
+        } else if (!folderImportState.running && folderImportState.message.isNotBlank()) {
             delay(3500)
             viewModel.clearFolderImportMessage()
         }
@@ -188,15 +232,89 @@ fun ShelfScreen(
         }
     }
 
-    // Derive display books based on current folder
-    val displayBooks = remember(allBooks, currentFolderId) {
+    // rememberSaveable 跨进程恢复的 shelfFilter 可能指向一个此后被隐藏的智能 tab——
+    // pill 不在条上却还在隐形过滤书列表；发现即兜底回「全部」。custom 分组指向已删组
+    // 的场景不在这兜（shelfGroups Eagerly 初值 emptyList 无法与「真空表」区分，
+    // 删除路径已显式 reset，残留 case 仅显示空列表、点任意 tab 即恢复）。
+    LaunchedEffect(hiddenSmartTabs) {
+        if (shelfFilter != "all" && !shelfFilter.startsWith("custom:") &&
+            shelfFilter in hiddenSmartTabs
+        ) {
+            shelfFilter = "all"
+        }
+    }
+
+    // 先按文件夹确定作用域，再做纯展示筛选；筛选不写回 Book，避免破坏书架分组数据。
+    val scopedBooks = remember(allBooks, currentFolderId) {
         if (currentFolderId != null) {
             allBooks.filter { it.folderId == currentFolderId }
         } else {
             allBooks.filter { it.folderId == null }
         }
     }
-    val folderIds = remember(groupNames) { groupNames.keys.toList() }
+    // 自定义分组 tab 选中时：组员平铺全库展示（多对多成员与文件夹作用域正交），
+    // 文件夹卡隐藏——无论人在根目录还是文件夹内，看到的都是该组全部成员。
+    val activeShelfGroupId = shelfFilter.takeIf { it.startsWith("custom:") }?.removePrefix("custom:")
+    val displayBooks = remember(scopedBooks, shelfFilter, allBooks, shelfGroupBookIds) {
+        if (activeShelfGroupId != null) {
+            val members = shelfGroupBookIds[activeShelfGroupId].orEmpty()
+            allBooks.filter { it.id in members }
+        } else {
+            scopedBooks.filter { it.shelfReadingState().matchesShelfFilter(shelfFilter) }
+        }
+    }
+    val booksByFolderId = remember(allBooks) {
+        allBooks.filter { it.folderId != null }.groupBy { it.folderId!! }
+    }
+    val folderIds = remember(groupNames, booksByFolderId, shelfFilter) {
+        if (activeShelfGroupId != null) {
+            emptyList()
+        } else {
+            groupNames.keys.filter { folderId ->
+                booksByFolderId[folderId]
+                    .orEmpty()
+                    .aggregateShelfReadingState()
+                    .matchesShelfFilter(shelfFilter)
+            }
+        }
+    }
+
+    // 导入目标可能先于 Room Flow 到达：先切到目标所属作用域并清掉会遮挡目标的 UI
+    // 状态；索引解析返回 null 时保留请求，等下一次 books/groups 投影更新再重试。
+    LaunchedEffect(importFocusTarget, allBooks, folderIds, displayBooks, currentFolderId, shelfFilter, isListView) {
+        val target = importFocusTarget ?: return@LaunchedEffect
+        val targetFolderId = when (target) {
+            is ShelfImportFocusTarget.BookTarget -> {
+                val targetBook = allBooks.find { it.id == target.bookId } ?: return@LaunchedEffect
+                targetBook.folderId
+            }
+            is ShelfImportFocusTarget.FolderTarget -> null
+        }
+        if (shelfFilter != "all" || currentFolderId != targetFolderId) {
+            shelfFilter = "all"
+            currentFolderId = targetFolderId
+            batchMode = false
+            selectedIds = emptySet()
+            folderBatchMode = false
+            selectedFolderIds = emptySet()
+            showSearch = false
+            viewModel.setSearchQuery("")
+            return@LaunchedEffect
+        }
+        val index = resolveShelfImportFocusIndex(
+            target = target,
+            allBooks = allBooks,
+            visibleFolderIds = folderIds,
+            visibleBookIds = displayBooks.map { it.id },
+            currentFolderId = currentFolderId,
+        ) ?: return@LaunchedEffect
+
+        // 等本轮重组把 Lazy 容器挂载并提交 item provider，再启动可见的平滑滚动。
+        withFrameNanos { }
+        if (isListView) shelfListState.animateScrollToItem(index)
+        else shelfGridState.animateScrollToItem(index)
+        viewModel.consumeImportFocusTarget(target)
+    }
 
     // Back handler: return to root when inside a folder
     BackHandler(enabled = currentFolderId != null || batchMode || folderBatchMode) {
@@ -225,20 +343,39 @@ fun ShelfScreen(
         }
     }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? -> uri?.let { viewModel.importLocalBook(it) } }
-
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? -> uri?.let { viewModel.importFolder(it) } }
-
-    // 默认打开 Download 目录，避免用户从根目录开始找
+    // 首次导入从 Download 开始；成功选择后改用 ShelfViewModel 已解析出的父 document
+    // URI / tree URI。不能直接记文件 URI：部分 OEM DocumentsUI 会忽略并退回根目录。
     val downloadUri: Uri = remember {
         DocumentsContract.buildDocumentUri(
             "com.android.externalstorage.documents",
             "primary:${Environment.DIRECTORY_DOWNLOADS}"
         )
+    }
+    val lastImportLocationUri by viewModel.lastImportLocationUri.collectAsStateWithLifecycle()
+    val importInitialUri = remember(lastImportLocationUri, downloadUri) {
+        lastImportLocationUri
+            .takeIf { it.isNotBlank() }
+            ?.let { Uri.parse(it) }
+            ?.takeIf { it.scheme == "content" }
+            ?: downloadUri
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        OpenDocumentAtLocation()
+    ) { uri: Uri? ->
+        uri?.let {
+            viewModel.rememberImportLocation(it)
+            viewModel.importLocalBook(it)
+        }
+    }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let {
+            viewModel.rememberImportLocation(it)
+            viewModel.importFolder(it)
+        }
     }
 
     // UX-1: Snackbar host 用于「批量删书」的撤销窗口（5s）。原 BatchDeleteDialog 二次确认已下线。
@@ -250,18 +387,6 @@ fun ShelfScreen(
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
-        // Time-based greeting
-        val greeting = remember {
-            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            when (hour) {
-                in 5..11 -> "早上好"
-                in 12..13 -> "中午好"
-                in 14..17 -> "下午好"
-                in 18..22 -> "晚上好"
-                else -> "深夜好"
-            }
-        }
-
         TopAppBar(
             title = {
                 when {
@@ -275,40 +400,24 @@ fun ShelfScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
-                    else -> {
-                        // 副文本从静态"享受阅读时光"改成今日阅读时长。
-                        //   - 0 分钟：保留原有问候副文本，避免显示"今日已阅读 0 分钟"过于冷淡
-                        //   - 1-59 分钟：显示分钟数
-                        //   - 60+ 分钟：显示"X 小时 Y 分钟"或仅"X 小时"（整点）
-                        val todayMs by viewModel.todayReadMs.collectAsStateWithLifecycle()
-                        val subtitle = remember(todayMs) {
-                            if (todayMs <= 0L) {
-                                "享受阅读时光"
-                            } else {
-                                val totalMin = (todayMs / 60_000L).toInt()
-                                val h = totalMin / 60
-                                val m = totalMin % 60
-                                when {
-                                    h == 0 -> "今日已阅读 $m 分钟"
-                                    m == 0 -> "今日已阅读 $h 小时"
-                                    else -> "今日已阅读 $h 小时 $m 分钟"
-                                }
-                            }
-                        }
-                        Column {
-                            // greeting 字号从 titleLarge 降到中间档（headlineSmall? 不，
-                            // 改用 titleMedium 加大字号 + Bold）—— 用户要求降低但仍大于
-                            // 「我的书架」(titleMedium SemiBold)。用 22.sp + Bold 是夹在
-                            // titleLarge(22sp default) 和 titleMedium(16sp) 之间的轻量值。
-                            Text(
-                                greeting,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                            )
-                            Text(subtitle, style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f))
-                        }
+                    else -> Column(
+                        modifier = Modifier.padding(end = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            "我的书架",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "${allBooks.size} 本书 · 继续阅读你的精彩故事",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.52f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             },
@@ -363,6 +472,32 @@ fun ShelfScreen(
                                    else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
                     }
                 } else if (batchMode) {
+                    if (activeShelfGroupId != null) {
+                        // 分组 tab 内多选：移出当前分组（只解除关联，不动书）。
+                        IconButton(
+                            onClick = {
+                                if (selectedIds.isEmpty()) return@IconButton
+                                val gid = activeShelfGroupId
+                                val count = selectedIds.size
+                                viewModel.removeBooksFromShelfGroup(gid, selectedIds)
+                                batchMode = false; selectedIds = emptySet()
+                                scope.launch { snackbarHost.showSnackbar("已从分组移出 $count 本") }
+                            },
+                            enabled = selectedIds.isNotEmpty(),
+                        ) {
+                            Icon(Icons.Default.BookmarkRemove, "移出分组",
+                                tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
+                        }
+                    }
+                    IconButton(
+                        onClick = { if (selectedIds.isNotEmpty()) showAddToShelfGroupDialog = true },
+                        enabled = selectedIds.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Default.Bookmarks, "加入分组",
+                            tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.primary
+                                   else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
+                    }
                     IconButton(
                         onClick = { if (selectedIds.isNotEmpty()) showMoveToGroupDialog = true },
                         enabled = selectedIds.isNotEmpty(),
@@ -405,17 +540,35 @@ fun ShelfScreen(
                                    else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.3f))
                     }
                 } else {
-                // ── 顶栏 actions：胶囊容器包 3 个轻量图标 ──
+                // 搜索保持为独立放大镜入口，不再藏进更多菜单。
+                Box(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.035f))
+                        .clickable(onClick = onSearch),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "搜索",
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                // ── 顶栏 actions：胶囊容器包日夜、导入和更多 ──
                 //
                 // 视觉风格：圆角胶囊（外层 surfaceContainer/0.12 alpha）+ 3 个 Lucide 线性
                 // 图标（日夜 / 导入 / 三点）+ 两条 0.5dp 竖线分隔。极度轻量、透气、干净，
                 // 比之前 3 个独立 IconButton 视觉聚拢得多（截图 20）。
                 Row(
                     modifier = Modifier
-                        .padding(end = 6.dp)
+                        .padding(end = 4.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.06f))
-                        .padding(horizontal = 4.dp),
+                        .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.035f))
+                        .padding(horizontal = 1.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CapsuleAction(
@@ -437,13 +590,15 @@ fun ShelfScreen(
                                 leadingIcon = { Icon(Icons.Default.Description, null) },
                                 onClick = {
                                     showImportMenu = false
-                                    filePickerLauncher.launch(arrayOf("*/*"))
+                                    filePickerLauncher.launch(
+                                        OpenDocumentRequest(arrayOf("*/*"), importInitialUri)
+                                    )
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("导入文件夹") },
                                 leadingIcon = { Icon(Icons.Default.Folder, null) },
-                                onClick = { showImportMenu = false; folderPickerLauncher.launch(downloadUri) },
+                                onClick = { showImportMenu = false; folderPickerLauncher.launch(importInitialUri) },
                             )
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                             DropdownMenuItem(
@@ -491,14 +646,6 @@ fun ShelfScreen(
                                     showOverflowMenu = false
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("搜索书架") },
-                                leadingIcon = { Icon(Icons.Default.Search, null) },
-                                onClick = {
-                                    showSearch = true
-                                    showOverflowMenu = false
-                                },
-                            )
                         }
                     }
                 }
@@ -510,6 +657,7 @@ fun ShelfScreen(
             FolderImportBanner(
                 state = folderImportState,
                 onDismiss = viewModel::clearFolderImportMessage,
+                onCancel = viewModel::requestCancelFolderImport,
             )
         }
 
@@ -532,51 +680,153 @@ fun ShelfScreen(
 
         // Continue reading card (only at root)
         if (currentFolderId == null) {
-            lastRead?.let { book ->
-                ContinueReadingCard(
-                    book = book, onClick = { onBookClick(book.id) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+            if (showContinueReading) {
+                lastRead?.let { book ->
+                    ContinueReadingCard(
+                        book = book, onClick = { onBookClick(book.id) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
             }
 
-            // ── "我的书架"标题行 ──
-            // 在「继续阅读」卡片下方，「书籍列表」上方，作为视觉锚点+控制条。
-            // 排序 / 切换视图入口集中在此（顶栏不再放，overflow 也不再放，避免
-            // 同一动作多入口）。线性矢量图标 (AutoMirrored.Outlined / Outlined)
-            // 匹配图 3 极简轻量风格。
-            //
-            // batchMode / folderBatchMode 下隐藏：批量模式的视觉重心是顶栏的
-            // 选中数 + 删除/移动按钮，标题行此时多余甚至干扰。
+            // 筛选、排序和视图模式集中在一条紧凑控制栏；顶栏已承担书架标题。
             if (!batchMode && !folderBatchMode) {
                 var showShelfSortMenu by remember { mutableStateOf(false) }
+                // 「全部」恒在；智能 tab（按阅读进度自动归类）可长按隐藏；
+                // 自定义分组 tab 追加在后，长按重命名/删除，末尾「＋」新建。
+                val filterOptions = remember(shelfGroups, hiddenSmartTabs) {
+                    buildList {
+                        add("all" to "全部")
+                        if ("reading" !in hiddenSmartTabs) add("reading" to "在读")
+                        if ("wanted" !in hiddenSmartTabs) add("wanted" to "想读")
+                        if ("finished" !in hiddenSmartTabs) add("finished" to "已读")
+                        shelfGroups.forEach { add("custom:${it.id}" to it.name) }
+                    }
+                }
+                var tabMenuTarget by remember { mutableStateOf<String?>(null) }
+                val sortLabel = when (sortMode) {
+                    "addTime" -> "导入时间"
+                    "title" -> "书名"
+                    "format" -> "格式"
+                    else -> "最近阅读"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                        .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        // 字号 titleMedium → SemiBold；比 greeting (22sp Bold) 小一档，
-                        // 形成"主-次"层级（截图 21 视觉关系）。
-                        "我的书架",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.92f),
-                        modifier = Modifier.weight(1f),
-                    )
-                    // 排序入口（独立、轻量、Lucide 线性矢量）—— 截图 21 排序按钮在胶囊外。
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        filterOptions.forEach { (key, label) ->
+                            val selected = shelfFilter == key
+                            Box {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
+                                    },
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
+                                            else androidx.compose.ui.graphics.Color.Transparent
+                                        )
+                                        .combinedClickable(
+                                            onClick = { shelfFilter = key },
+                                            onLongClick = {
+                                                if (key != "all") {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    tabMenuTarget = key
+                                                }
+                                            },
+                                        )
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                )
+                                DropdownMenu(
+                                    expanded = tabMenuTarget == key,
+                                    onDismissRequest = { tabMenuTarget = null },
+                                ) {
+                                    if (key.startsWith("custom:")) {
+                                        val group = shelfGroups.find { "custom:${it.id}" == key }
+                                        DropdownMenuItem(
+                                            text = { Text("重命名") },
+                                            onClick = { tabMenuTarget = null; renameShelfGroupTarget = group },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("删除分组") },
+                                            onClick = { tabMenuTarget = null; deleteShelfGroupTarget = group },
+                                        )
+                                    } else {
+                                        DropdownMenuItem(
+                                            text = { Text("隐藏") },
+                                            onClick = {
+                                                tabMenuTarget = null
+                                                if (shelfFilter == key) shelfFilter = "all"
+                                                viewModel.setShelfSmartTabHidden(key, true)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        // 「＋」= 分组总入口：新建 / 管理（重命名、删除、恢复隐藏的智能 tab）。
+                        // 长按 tab 仍是快捷方式，但所有操作在管理对话框里都有明面入口。
+                        Box {
+                            var plusMenuOpen by remember { mutableStateOf(false) }
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = "分组管理",
+                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { plusMenuOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    .size(16.dp),
+                            )
+                            DropdownMenu(
+                                expanded = plusMenuOpen,
+                                onDismissRequest = { plusMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("新建分组") },
+                                    onClick = { plusMenuOpen = false; showCreateShelfGroupDialog = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("管理分组") },
+                                    onClick = { plusMenuOpen = false; showManageShelfGroupsDialog = true },
+                                )
+                            }
+                        }
+                    }
                     Box {
-                        androidx.compose.foundation.layout.Box(
+                        Row(
                             modifier = Modifier
-                                .size(36.dp)
                                 .clip(RoundedCornerShape(50))
-                                .clickable { showShelfSortMenu = true },
-                            contentAlignment = Alignment.Center,
+                                .clickable { showShelfSortMenu = true }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            androidx.compose.material3.Icon(
-                                imageVector = Lucide.ArrowDownNarrowWide,
-                                contentDescription = "排序方式",
-                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
-                                modifier = Modifier.size(18.dp),
+                            Text(
+                                text = sortLabel,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                            )
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.62f),
+                                modifier = Modifier.size(15.dp),
                             )
                         }
                         DropdownMenu(
@@ -606,27 +856,21 @@ fun ShelfScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    // 视图切换：胶囊 segmented 容器，列表 / 网格两个按钮（截图 21）。
-                    // 选中态用 primary container 暗示，未选用 transparent；按钮间无分隔
-                    // 线（segmented 风格本身就有圆角差异区分边界）。
-                    Row(
+                    Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.06f))
-                            .padding(3.dp),
+                            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.035f))
+                            .size(30.dp)
+                            .clickable {
+                                viewModel.setShelfViewMode(if (isListView) "grid" else "list")
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        SegmentedViewButton(
-                            icon = Lucide.List,
-                            contentDescription = "列表视图",
-                            selected = isListView,
-                            onClick = { viewModel.setShelfViewMode("list") },
-                        )
-                        SegmentedViewButton(
-                            icon = Lucide.LayoutGrid,
-                            contentDescription = "网格视图",
-                            selected = !isListView,
-                            onClick = { viewModel.setShelfViewMode("grid") },
+                        Icon(
+                            imageVector = if (isListView) Lucide.List else Lucide.LayoutGrid,
+                            contentDescription = if (isListView) "切换到网格布局" else "切换到列表布局",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
@@ -692,14 +936,17 @@ fun ShelfScreen(
             ShelfGridSkeleton(modifier = Modifier.fillMaxSize())
         } else if (!hasContent) {
             EmptyShelf(
-                onImportFile = { filePickerLauncher.launch(arrayOf("*/*")) },
-                onImportFolder = { folderPickerLauncher.launch(downloadUri) },
+                onImportFile = {
+                    filePickerLauncher.launch(OpenDocumentRequest(arrayOf("*/*"), importInitialUri))
+                },
+                onImportFolder = { folderPickerLauncher.launch(importInitialUri) },
                 modifier = Modifier.fillMaxSize(),
             )
         } else if (isListView) {
             // List view
             LazyColumn(
-                contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp),
+                state = shelfListState,
+                contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
             ) {
                 if (currentFolderId == null) {
                     lazyItems(folderIds, key = { "folder_$it" }, contentType = { "folder" }) { folderId ->
@@ -707,6 +954,7 @@ fun ShelfScreen(
                             name = groupNames[folderId] ?: "文件夹",
                             bookCount = folderBookCounts[folderId] ?: 0,
                             coverUrl = folderCoverUrls[folderId]?.firstOrNull(),
+                            customCoverUrl = allGroups.firstOrNull { it.id == folderId }?.customCoverUrl,
                             hasUpdate = groupHasUpdate[folderId] == true,
                             onClick = { folderClick(folderId) },
                             onLongClick = { folderLongClick(folderId) },
@@ -726,8 +974,9 @@ fun ShelfScreen(
         } else {
             // Grid view
             LazyVerticalGrid(
+                state = shelfGridState,
                 columns = GridCells.Fixed(columns),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -900,6 +1149,87 @@ fun ShelfScreen(
         )
     }
 
+    // ── 书架 tab 自定义分组对话框 ──
+    if (showCreateShelfGroupDialog) {
+        CreateShelfGroupDialog(
+            hiddenSmartTabs = hiddenSmartTabs,
+            onRestoreSmartTab = { viewModel.setShelfSmartTabHidden(it, false) },
+            onConfirm = { name ->
+                viewModel.createShelfGroup(name)
+                showCreateShelfGroupDialog = false
+            },
+            onDismiss = { showCreateShelfGroupDialog = false },
+        )
+    }
+
+    renameShelfGroupTarget?.let { group ->
+        RenameShelfGroupDialog(
+            currentName = group.name,
+            onConfirm = { newName ->
+                viewModel.renameShelfGroup(group.id, newName)
+                renameShelfGroupTarget = null
+            },
+            onDismiss = { renameShelfGroupTarget = null },
+        )
+    }
+
+    deleteShelfGroupTarget?.let { group ->
+        AlertDialog(
+            onDismissRequest = { deleteShelfGroupTarget = null },
+            title = { Text("删除分组「${group.name}」？") },
+            text = { Text("只删除分组本身，组内书籍不会被删除。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (shelfFilter == "custom:${group.id}") shelfFilter = "all"
+                    viewModel.deleteShelfGroup(group.id)
+                    deleteShelfGroupTarget = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteShelfGroupTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showManageShelfGroupsDialog) {
+        ManageShelfGroupsDialog(
+            groups = shelfGroups,
+            hiddenSmartTabs = hiddenSmartTabs,
+            onRename = { renameShelfGroupTarget = it },
+            onDelete = { deleteShelfGroupTarget = it },
+            onSmartTabHiddenChange = { key, hidden ->
+                if (hidden && shelfFilter == key) shelfFilter = "all"
+                viewModel.setShelfSmartTabHidden(key, hidden)
+            },
+            onCreateNew = {
+                showManageShelfGroupsDialog = false
+                showCreateShelfGroupDialog = true
+            },
+            onDismiss = { showManageShelfGroupsDialog = false },
+        )
+    }
+
+    if (showAddToShelfGroupDialog) {
+        AddToShelfGroupDialog(
+            groups = shelfGroups,
+            onConfirm = { groupIds ->
+                groupIds.forEach { viewModel.addBooksToShelfGroup(it, selectedIds) }
+                val count = selectedIds.size
+                showAddToShelfGroupDialog = false
+                batchMode = false
+                selectedIds = emptySet()
+                scope.launch {
+                    snackbarHost.showSnackbar("已把 $count 本书加入 ${groupIds.size} 个分组")
+                }
+            },
+            onCreateNew = {
+                showAddToShelfGroupDialog = false
+                showCreateShelfGroupDialog = true
+            },
+            onDismiss = { showAddToShelfGroupDialog = false },
+        )
+    }
+
     // Web book cache dialog (long-press on web book)
     showCacheBookDialog?.let { book ->
         val isThisBookDownloading = isDownloading && downloadProgress.bookId == book.id
@@ -964,6 +1294,7 @@ fun ShelfScreen(
         snackbarHost,
         modifier = Modifier
             .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
             .padding(bottom = 96.dp),
     )
     }
@@ -973,7 +1304,10 @@ fun ShelfScreen(
 private fun FolderImportBanner(
     state: FolderImportState,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit = {},
 ) {
+    val showProgressBar = state.total > 0 &&
+        (state.phase == ImportPhase.Phase1 || state.phase == ImportPhase.Phase2)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -986,46 +1320,64 @@ private fun FolderImportBanner(
         },
         tonalElevation = 2.dp,
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (state.running) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else {
-                Icon(
-                    if (state.error == null) Icons.Default.CheckCircle else Icons.Default.Error,
-                    null,
-                    tint = if (state.error == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    state.message.ifBlank { if (state.running) "正在导入文件夹…" else "导入完成" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                val detail = when {
-                    state.error != null -> state.error
-                    state.running && state.importedCount > 0 -> "已加入 ${state.importedCount} 本，正在继续处理封面/元数据"
-                    state.running -> "请稍候，正在后台扫描和导入"
-                    state.importedCount > 0 -> "共导入 ${state.importedCount} 本书"
-                    else -> "可以换个文件夹再试"
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state.running) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Icon(
+                        if (state.error == null) Icons.Default.CheckCircle else Icons.Default.Error,
+                        null,
+                        tint = if (state.error == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
                 }
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        state.message.ifBlank { if (state.running) "正在导入文件夹…" else "导入完成" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    val detail = when {
+                        state.error != null -> state.error
+                        // 新进度路径：有 total 时给"X / Y 本"，比通用"正在继续处理"信息量大
+                        showProgressBar -> "已导入 ${state.imported} / ${state.total} 本"
+                        state.running && state.importedCount > 0 -> "已加入 ${state.importedCount} 本，正在继续处理封面/元数据"
+                        state.running -> "请稍候，正在后台扫描和导入"
+                        state.importedCount > 0 -> "共导入 ${state.importedCount} 本书"
+                        else -> "可以换个文件夹再试"
+                    }
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    )
+                }
+                if (!state.running) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, "关闭")
+                    }
+                }
             }
-            if (!state.running) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, "关闭")
+            // ── 进度条 + 取消按钮（仅 Phase1/Phase2 有 total 时显示） ──
+            if (showProgressBar) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = {
+                        if (state.total > 0) state.imported.toFloat() / state.total else 0f
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onCancel) { Text("取消导入") }
                 }
             }
         }
@@ -1480,13 +1832,250 @@ private fun RenameGroupDialog(
 
 // endregion
 
+// ── 书架 tab 自定义分组对话框 ────────────────────────────────────────────────
+
+/**
+ * 分组管理总入口：自定义分组重命名/删除、智能 tab 显示开关全在这一个对话框里
+ * 有明面按钮 —— 长按 tab 只是快捷方式，不再是唯一入口。
+ */
+@Composable
+private fun ManageShelfGroupsDialog(
+    groups: List<ShelfGroup>,
+    hiddenSmartTabs: Set<String>,
+    onRename: (ShelfGroup) -> Unit,
+    onDelete: (ShelfGroup) -> Unit,
+    onSmartTabHiddenChange: (String, Boolean) -> Unit,
+    onCreateNew: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("管理分组") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("智能分组", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                listOf("reading" to "在读", "wanted" to "想读", "finished" to "已读")
+                    .forEach { (key, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = key !in hiddenSmartTabs,
+                                onCheckedChange = { shown -> onSmartTabHiddenChange(key, !shown) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                    }
+                Spacer(Modifier.height(10.dp))
+                Text("自定义分组", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                if (groups.isEmpty()) {
+                    Text("还没有自定义分组",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(vertical = 8.dp))
+                } else {
+                    groups.forEach { group ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(group.name, style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onRename(group) }) { Text("重命名") }
+                            TextButton(onClick = { onDelete(group) }) {
+                                Text("删除", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCreateNew) { Text("新建分组", color = MaterialTheme.colorScheme.primary) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CreateShelfGroupDialog(
+    hiddenSmartTabs: Set<String>,
+    onRestoreSmartTab: (String) -> Unit,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新建书架分组") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = { Text("分组名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary, cursorColor = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+                Text("分组显示在书架顶部；多选书籍可同时加入多个分组。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                if (hiddenSmartTabs.isNotEmpty()) {
+                    Text("已隐藏的智能分组", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    // FlowRow 而非 Row：三个智能分组全隐藏时，chip 横向排不下，Row 不换行会把
+                    // 末尾 chip 压到极窄宽度，标签文字被迫竖排成一列单字。
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        hiddenSmartTabs.forEach { key ->
+                            val label = when (key) {
+                                "reading" -> "在读"
+                                "wanted" -> "想读"
+                                "finished" -> "已读"
+                                else -> key
+                            }
+                            AssistChip(
+                                onClick = { onRestoreSmartTab(key) },
+                                label = { Text("恢复「$label」") },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
+                enabled = name.isNotBlank(),
+            ) {
+                Text("创建", color = if (name.isNotBlank()) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun RenameShelfGroupDialog(
+    currentName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var newName by remember { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重命名分组") },
+        text = {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary, cursorColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (newName.isNotBlank()) onConfirm(newName.trim()) },
+                enabled = newName.isNotBlank(),
+            ) { Text("保存", color = MaterialTheme.colorScheme.primary) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 多选书籍加入分组（可勾多个组）；无自定义分组时降级为「去新建」。 */
+@Composable
+private fun AddToShelfGroupDialog(
+    groups: List<ShelfGroup>,
+    onConfirm: (Set<String>) -> Unit,
+    onCreateNew: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var checked by remember { mutableStateOf(setOf<String>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("加入分组") },
+        text = {
+            if (groups.isEmpty()) {
+                Text("还没有自定义分组，先新建一个。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            } else {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    groups.forEach { group ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    checked = if (group.id in checked) checked - group.id
+                                    else checked + group.id
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = group.id in checked,
+                                onCheckedChange = {
+                                    checked = if (it) checked + group.id else checked - group.id
+                                },
+                            )
+                            Text(group.name, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (groups.isEmpty()) {
+                TextButton(onClick = onCreateNew) {
+                    Text("新建分组", color = MaterialTheme.colorScheme.primary)
+                }
+            } else {
+                TextButton(
+                    onClick = { if (checked.isNotEmpty()) onConfirm(checked) },
+                    enabled = checked.isNotEmpty(),
+                ) {
+                    Text("加入", color = if (checked.isNotEmpty()) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
 // ── 顶栏胶囊 helper composables ──────────────────────────────────────────────
 //
 // 把书架顶栏右侧 3 个按钮（日夜 / 导入 / 三点）+ 「我的书架」行的视图切换包成
-// 圆角胶囊容器（截图 20 / 21 设计）。统一图标尺寸 18dp + Lucide 线性矢量风格，
+// 圆角胶囊容器（截图 20 / 21 设计）。统一图标尺寸 15dp + Lucide 线性矢量风格，
 // 视觉极轻量、透气、干净。
 
-/** 胶囊容器内的单个动作按钮 —— 36dp 触发区 + 18dp 图标。 */
+/** 胶囊容器内的单个动作按钮。图形稍小于触发区，避免顶栏压迫标题。 */
 @Composable
 private fun CapsuleAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1495,7 +2084,7 @@ private fun CapsuleAction(
 ) {
     androidx.compose.foundation.layout.Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(30.dp)
             .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -1504,7 +2093,7 @@ private fun CapsuleAction(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(15.dp),
         )
     }
 }
@@ -1514,10 +2103,10 @@ private fun CapsuleAction(
 private fun CapsuleDivider() {
     androidx.compose.foundation.layout.Box(
         modifier = Modifier
-            .padding(vertical = 8.dp)
+            .padding(vertical = 6.dp)
             .width(0.5.dp)
-            .height(18.dp)
-            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f)),
+            .height(12.dp)
+            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.10f)),
     )
 }
 
@@ -1531,7 +2120,7 @@ private fun SegmentedViewButton(
 ) {
     androidx.compose.foundation.layout.Box(
         modifier = Modifier
-            .size(width = 36.dp, height = 28.dp)
+            .size(width = 32.dp, height = 24.dp)
             .clip(RoundedCornerShape(50))
             .background(
                 if (selected) MaterialTheme.colorScheme.surface
@@ -1545,7 +2134,7 @@ private fun SegmentedViewButton(
             contentDescription = contentDescription,
             tint = if (selected) MaterialTheme.colorScheme.onBackground
                    else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
         )
     }
 }

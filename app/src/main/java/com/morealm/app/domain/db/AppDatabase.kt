@@ -8,7 +8,7 @@ import com.morealm.app.domain.entity.*
 /**
  * AppDatabase
  *
- * ## Schema 升级路线（参考 Legado 风格，强制走 AutoMigration）
+ * ## Schema 升级路线（参考参照实现风格，强制走 AutoMigration）
  *
  * **从 v28 起，新版本必须用 AutoMigration**——Room 编译时会对比相邻版本的
  * schema JSON（位于 `app/schemas/`），自动生成 ALTER SQL。比手写 Migration
@@ -75,6 +75,9 @@ import com.morealm.app.domain.entity.*
         SearchBookCache::class,
         SearchKeyword::class,
         ReadRecord::class,
+        HighlightWord::class,
+        ShelfGroup::class,
+        ShelfGroupBook::class,
     ],
     version = AppDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -86,6 +89,29 @@ import com.morealm.app.domain.entity.*
         //
         // v32→v33: 加表 read_records (P1 阅读记录功能)。Room 自动 CREATE TABLE。
         AutoMigration(from = 32, to = 33),
+        // v33→v34: 加表 highlight_words (文字上色高亮词)。纯新增表，Room 自动 CREATE TABLE。
+        AutoMigration(from = 33, to = 34),
+        // v34→v35: books 加 inBookshelf 列（@ColumnInfo defaultValue="1" → 老书迁移后全部保留在架）。
+        // 纯加列，Room 自动 ALTER TABLE ADD COLUMN。
+        AutoMigration(from = 34, to = 35),
+        // v35→v36: books 加 fileSize/fileMtime 列（本地书文件指纹，章节 DB 缓存失效校验用）。
+        // 纯加列 defaultValue=0，Room 自动 ALTER TABLE ADD COLUMN；老书 0 = 首开解析后回填。
+        AutoMigration(from = 35, to = 36),
+        // v36→v37: books 加 extras 列（JSON 弹性字段容器，defaultValue="{}"）。
+        // 纯加列，Room 自动 ALTER TABLE ADD COLUMN。此后不参与 SQL 查询的新字段
+        // 一律进 extras（改 Kotlin data class 即可），不再逐字段 bump schema。
+        AutoMigration(from = 36, to = 37),
+        // v37→v38: 加表 shelf_groups + shelf_group_books（书架 tab 自定义分组，
+        // 多对多成员制）。纯新增表，Room 自动 CREATE TABLE。
+        AutoMigration(from = 37, to = 38),
+        // v38→v39: replace_rules 加 chapterIndex 列（NULL = 全书生效，非 NULL = 只对该章
+        // 生效）。选区菜单的「替换」允许把作用域限到当前章，而旧 schema 只有「全局 /
+        // 按书」两档。纯加列且默认 NULL，老规则行为完全不变。
+        AutoMigration(from = 38, to = 39),
+        // v39→v40: 锚点 v2（对照成熟阅读器位置体系）。read_progress 加 chapterId +
+        // anchorSnippet（正文快照自校验，替代版本号记账）；bookmarks / highlights 加
+        // chapterId（章序漂移重映射 + 锚点 v2 标记）。纯加列带默认值，老数据行为不变。
+        AutoMigration(from = 39, to = 40),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -109,6 +135,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun searchBookCacheDao(): SearchBookCacheDao
     abstract fun searchKeywordDao(): SearchKeywordDao
     abstract fun readRecordDao(): ReadRecordDao
+    abstract fun highlightWordDao(): HighlightWordDao
+    abstract fun shelfGroupDao(): ShelfGroupDao
 
     companion object {
         /**
@@ -116,6 +144,6 @@ abstract class AppDatabase : RoomDatabase() {
          * 注解直接引用，外部模块（[com.morealm.app.di.APP_DB_SCHEMA_VERSION]）也
          * 通过 const val 编译期同步。
          */
-        const val SCHEMA_VERSION = 33
+        const val SCHEMA_VERSION = 40
     }
 }

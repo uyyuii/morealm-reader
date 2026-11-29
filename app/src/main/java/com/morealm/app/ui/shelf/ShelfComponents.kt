@@ -39,6 +39,8 @@ import coil.request.ImageRequest
 import coil.size.Size
 import com.morealm.app.domain.entity.Book
 import com.morealm.app.domain.entity.BookFormat
+import com.morealm.app.presentation.shelf.ShelfReadingState
+import com.morealm.app.presentation.shelf.shelfReadingState
 import com.morealm.app.ui.theme.LocalMoRealmColors
 import java.io.File
 
@@ -82,6 +84,56 @@ private fun coverColorForBook(title: String, folderId: String?): Color {
         ?: title.replace(Regex("[\\d\\s._\\-]+$"), "").ifBlank { title }
     val hash = key.hashCode().let { if (it < 0) -it else it }
     return coverColorPalette[hash % coverColorPalette.size]
+}
+
+/**
+ * 书架卡片左上角的阅读状态。它只由已有阅读进度派生，不新增数据库状态，
+ * 因而在网格/列表切换、同步和重新解析后始终保持一致。
+ */
+@Composable
+private fun ShelfStatusBadge(
+    book: Book,
+    modifier: Modifier = Modifier,
+) {
+    val moColors = LocalMoRealmColors.current
+    val status = book.shelfReadingState()
+    val label = when (status) {
+        ShelfReadingState.FINISHED -> "已读"
+        ShelfReadingState.READING -> "在读"
+        ShelfReadingState.WANTED -> "想读"
+    }
+    val (containerColor, contentColor) = when {
+        moColors.isEink -> {
+            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f) to
+                MaterialTheme.colorScheme.background
+        }
+        moColors.isNight -> when (status) {
+            ShelfReadingState.FINISHED -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f) to
+                MaterialTheme.colorScheme.onSurfaceVariant
+            ShelfReadingState.READING -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f) to
+                MaterialTheme.colorScheme.onPrimaryContainer
+            ShelfReadingState.WANTED -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f) to
+                MaterialTheme.colorScheme.onSecondaryContainer
+        }
+        else -> when (status) {
+            ShelfReadingState.FINISHED -> Color(0xFF6B7280).copy(alpha = 0.90f) to Color.White
+            ShelfReadingState.READING -> Color(0xFFE7A44C).copy(alpha = 0.90f) to Color.White
+            ShelfReadingState.WANTED -> Color(0xFF68A98B).copy(alpha = 0.90f) to Color.White
+        }
+    }
+    Box(
+        modifier = modifier
+            .background(containerColor, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
 }
 
 private fun formatIcon(format: BookFormat): ImageVector = when (format) {
@@ -170,7 +222,7 @@ fun BookGridItem(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
-            val displayCover = book.customCoverUrl?.takeIf { it.isNotBlank() } ?: book.coverUrl
+            val displayCover = book.displayCoverUrl
             if (displayCover != null) {
                 val context = LocalContext.current
                 val imageRequest = remember(context, displayCover) {
@@ -230,6 +282,11 @@ fun BookGridItem(
                 }
             }
 
+            ShelfStatusBadge(
+                book = book,
+                modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+            )
+
             // Progress indicator
             if (book.readProgress > 0f) {
                 LinearProgressIndicator(
@@ -256,7 +313,7 @@ fun BookGridItem(
                         modifier = Modifier.size(14.dp))
                 }
             } else if (book.lastCheckCount > 0) {
-                // Legado-parity "N 新" badge: rendered top-end of cover, only when
+                // The new-chapter badge is rendered at the cover's top end only when
                 // batch refresh discovered new chapters since the user last opened
                 // the book. Cleared when user navigates into the reader.
                 Box(
@@ -336,11 +393,12 @@ fun ContinueReadingCard(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (book.coverUrl != null) {
+                val displayCover = book.displayCoverUrl
+                if (displayCover != null) {
                     val context = LocalContext.current
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            .data(resolveCoverData(book.coverUrl))
+                            .data(resolveCoverData(displayCover))
                             .size(112, 152)
                             .crossfade(80)
                             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -469,6 +527,8 @@ fun FolderListItem(
     name: String,
     bookCount: Int,
     coverUrl: String? = null,
+    /** 文件夹自定义封面，非空时优先于成员书封面 [coverUrl]（与网格 FolderCard 一致）。 */
+    customCoverUrl: String? = null,
     /**
      * 分组内任意书 lastCheckCount > 0 时为 true — UI 在右上角画一颗 8dp 红点。
      * 颜色统一走 colorScheme.error 保证暗色 / 浅色都明显。
@@ -503,12 +563,13 @@ fun FolderListItem(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
-            if (coverUrl != null) {
+            val cover = customCoverUrl?.takeIf { it.isNotBlank() } ?: coverUrl
+            if (cover != null) {
                 val context = LocalContext.current
                 // remember 同 BookGridItem / FolderCard 修复 — 滚动时不重建 ImageRequest
-                val req = remember(context, coverUrl) {
+                val req = remember(context, cover) {
                     ImageRequest.Builder(context)
-                        .data(resolveCoverData(coverUrl))
+                        .data(resolveCoverData(cover))
                         .size(180, 252)
                         .crossfade(80)
                         .memoryCachePolicy(CachePolicy.ENABLED)
@@ -823,7 +884,7 @@ fun FolderCard(
     }
 }
 
-/** List view item — cover + title/author/chapter/progress (ported from Legado item_bookshelf_list) */
+/** List item containing cover, title, author, chapter and progress. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BookListItem(
@@ -848,7 +909,7 @@ fun BookListItem(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        // Cover — 60x84dp (Legado uses 66x90, we go slightly smaller for Compose density)
+        // Cover size balances list density and text space in the Compose layout.
         Box(
             modifier = Modifier
                 .size(60.dp, 84.dp)
@@ -856,11 +917,12 @@ fun BookListItem(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
-            if (book.coverUrl != null) {
+            val displayCover = book.displayCoverUrl
+            if (displayCover != null) {
                 val context = LocalContext.current
-                val imageRequest = remember(context, book.coverUrl) {
+                val imageRequest = remember(context, displayCover) {
                     ImageRequest.Builder(context)
-                        .data(resolveCoverData(book.coverUrl))
+                        .data(resolveCoverData(displayCover))
                         .size(180, 252)
                         .crossfade(80)
                         .memoryCachePolicy(CachePolicy.ENABLED)
@@ -890,6 +952,10 @@ fun BookListItem(
                     )
                 }
             }
+            ShelfStatusBadge(
+                book = book,
+                modifier = Modifier.align(Alignment.TopStart).padding(3.dp),
+            )
             // Progress bar at bottom of cover
             if (book.readProgress > 0f) {
                 LinearProgressIndicator(

@@ -2,11 +2,17 @@ package com.morealm.app.presentation.reader
 
 import android.content.Context
 import android.net.Uri
+import com.morealm.app.core.text.ChineseConverter
 import com.morealm.app.core.text.sortedNaturalBy
+import com.morealm.epub.compat.StructuredChapterContent
 import com.morealm.app.domain.entity.Book
 import com.morealm.app.domain.entity.BookChapter
 import com.morealm.app.domain.entity.BookSource
+import com.morealm.app.domain.entity.BookFormat
+import com.morealm.app.domain.parser.EpubParser
 import com.morealm.app.domain.parser.LocalBookParser
+import com.morealm.app.domain.reader.scroll.ScrollChapterContent
+import com.morealm.app.domain.render.WireMarkerGuard
 import com.morealm.app.domain.repository.BookRepository
 import com.morealm.app.domain.repository.ReplaceRuleRepository
 import com.morealm.app.domain.repository.SourceRepository
@@ -52,7 +58,8 @@ internal const val EMPTY_CONTENT_PLACEHOLDER =
         "• 当前书源的正文规则不适配此章节\n" +
         "• 网络超时或被拦截\n\n" +
         "请尝试：\n" +
-        "• 点击屏幕中央 → 顶栏「换源」选择其他书源\n" +
+        "• 点击屏幕中央呼出菜单 → 「换源」换一个书源\n" +
+        "  （若菜单里没有该按钮，长按工具栏可把「换源」拖出来）\n" +
         "• 或退回详情页后重新打开"
 
 /** True when the rendered chapter body is the placeholder above (avoid mistreating it as real content). */
@@ -73,6 +80,12 @@ class ReaderChapterController(
     private val scope: CoroutineScope,
     /** Lazily provide the chinese convert mode from settings */
     private val chineseConvertMode: () -> Int,
+    /**
+     * 首行缩进字符数（0..2），来自 activeStyle.paragraphIndent。TXT 正文按此值预埋
+     * 段首全角空格（[normalizeTxtParagraphIndent]）。默认 2（CJK 标准两字缩进），
+     * 单测 / 旧调用方零迁移。
+     */
+    private val firstLineIndentChars: () -> Int = { 2 },
     /** Lazily provide the page turn mode from settings */
     private val pageTurnMode: () -> PageTurnMode,
     /** Reset TTS paragraph index on chapter load */
@@ -91,6 +104,8 @@ class ReaderChapterController(
      * 默认 no-op 保证单测 / 旧调用方零迁移。
      */
     private val onInitialChapterLoaded: () -> Unit = {},
+    /** 跨控制器共享状态（visiblePage/scrollProgress/navigateDirection/linkedBooks 真值）。 */
+    private val shared: ReaderSharedState = ReaderSharedState(),
 ) {
     // ── Core State ──
     private val _book = MutableStateFlow<Book?>(null)
@@ -138,9 +153,9 @@ class ReaderChapterController(
     private val _prevPreloadedChapter = MutableStateFlow<PreloadedReaderChapter?>(null)
     val prevPreloadedChapter: StateFlow<PreloadedReaderChapter?> = _prevPreloadedChapter.asStateFlow()
 
-    // ── Three-chapter cache (Legado MD3 ReadBook 模型对齐) ──
+    // ── Three-chapter cache (参照实现 MD3 ReadBook 模型对齐) ──
     //
-    // 对齐参考: legado-with-MD3 外部开源阅读器实现
+    // 对齐参考: 成熟开源阅读器的三章缓存模型
     //   var prevTextChapter: TextChapter? = null
     //   var curTextChapter: TextChapter? = null
     //   var nextTextChapter: TextChapter? = null
@@ -152,7 +167,7 @@ class ReaderChapterController(
     //   }
     //
     // MoRealm 采用 StateFlow 而非 var：StateFlow.value = newValue 在主线程同步生效，
-    // 与 Legado 的同步赋值语义等价；Compose collectAsState 会在下一帧触发重组。
+    // 与参照实现的同步赋值语义等价；Compose collectAsState 会在下一帧触发重组。
     //
     // 三个 flow 的赋值路径：
     //   - publishCurTextChapter / Prev / Next：CanvasRenderer 在 layoutChapterAsync
@@ -174,7 +189,7 @@ class ReaderChapterController(
      * 回调时调用。idx 必须等于当前 currentChapterIndex 才覆写，否则丢弃——
      * 防止用户快速跨章后旧章节的迟到 layout 结果污染新 cur。
      *
-     * 对齐 Legado: ReadBook.contentLoadFinish 中 `curTextChapter = textChapter`。
+     * 对齐参照实现: ReadBook.contentLoadFinish 中 `curTextChapter = textChapter`。
      */
     fun publishCurTextChapter(idx: Int, ch: com.morealm.app.domain.render.TextChapter) {
         if (idx == _currentChapterIndex.value) {
@@ -190,7 +205,7 @@ class ReaderChapterController(
 
     /**
      * prev 章节预排版完成后由 CanvasRenderer 调用。idx 校验为 cur-1。
-     * 对齐 Legado: ReadBook.contentLoadFinish 中 prevTextChapter 赋值。
+     * 对齐参照实现: ReadBook.contentLoadFinish 中 prevTextChapter 赋值。
      */
     fun publishPrevTextChapter(idx: Int, ch: com.morealm.app.domain.render.TextChapter) {
         if (idx == _currentChapterIndex.value - 1) {
@@ -201,7 +216,7 @@ class ReaderChapterController(
 
     /**
      * next 章节预排版完成后由 CanvasRenderer 调用。idx 校验为 cur+1。
-     * 对齐 Legado: ReadBook.contentLoadFinish 中 nextTextChapter 赋值。
+     * 对齐参照实现: ReadBook.contentLoadFinish 中 nextTextChapter 赋值。
      */
     fun publishNextTextChapter(idx: Int, ch: com.morealm.app.domain.render.TextChapter) {
         if (idx == _currentChapterIndex.value + 1) {
@@ -213,7 +228,7 @@ class ReaderChapterController(
     /**
      * 同步指针腾挪 NEXT 路径：prev = cur; cur = next; next = null。
      *
-     * 对齐 Legado [外部开源阅读器实现] 的精神——在调用栈
+     * 对齐参考实现的跨章 NEXT 指针腾挪精神——在调用栈
      * 内完成所有相关 StateFlow 的赋值，下一帧 Compose 重组立即看到新章节，
      * **不存在异步窗口**。
      *
@@ -266,7 +281,7 @@ class ReaderChapterController(
                 )
                 return false
             }
-        // 仿 legado ReadBook.moveToNextChapter：_nextTextChapter 未就绪时不 REJECT，
+        // 仿参照实现 ReadBook.moveToNextChapter：_nextTextChapter 未就绪时不 REJECT，
         // 改为推进 index + 置 _curTextChapter = null，由 CanvasRenderer 主路径重排。
         // 只要 nextContent 已缓存（上面那段 when 保证），视觉上就是「章头标题→加载态
         // →内容就位」一帧过渡，不再触发 coordinator REBUILD 的整屏闪。
@@ -276,7 +291,7 @@ class ReaderChapterController(
             AppLog.info(
                 "ReadBook",
                 "commitChapterShiftNext NEXT-NOT-LAID-OUT (cur=$curIdx→$nextIdx) | " +
-                    "fall through to sync shift + async layout (legado-style)" +
+                    "fall through to sync shift + async layout (同步窗口)" +
                     " prevCh=${_prevTextChapter.value?.chapterIndex}" +
                     " curCh=${_curTextChapter.value?.chapterIndex}",
             )
@@ -301,6 +316,7 @@ class ReaderChapterController(
             index = nextIdx,
             title = chapterList[nextIdx].title,
             content = nextContent,
+            contentVersion = System.nanoTime(),
             initialProgress = 0,
             initialChapterPosition = 0,
             restoreToken = System.nanoTime(),
@@ -308,15 +324,15 @@ class ReaderChapterController(
         _prevPreloadedChapter.value = PreloadedReaderChapter(curIdx, oldCurTitle, oldCurContent)
         _nextPreloadedChapter.value = null
         // visible state 同步——避免 progress controller 看到 stale chapterIndex 导致进度错配
-        if (::scrollProgressState.isInitialized) scrollProgressState.value = 0
-        if (::visiblePageState.isInitialized) {
+        scrollProgressState.value = 0
+        run {
             visiblePageState.value = visiblePageState.value.copy(
                 chapterIndex = nextIdx,
                 title = chapterList[nextIdx].title,
                 chapterPosition = 0,
             )
         }
-        if (::navigateDirectionState.isInitialized) navigateDirectionState.value = 1
+        shared.commitNavigateDirection(1, "commitChapterShiftNext")
         clearHitTracking()
 
         // 异步预加载新 next（curIdx+2），不阻塞返回
@@ -335,7 +351,7 @@ class ReaderChapterController(
 
     /**
      * 同步指针腾挪 PREV 路径：next = cur; cur = prev; prev = null。
-     * 对齐 Legado [外部开源阅读器实现]。
+     * 对齐参考实现的跨章 PREV 指针腾挪。
      *
      * 同步腾挪集合与 [commitChapterShiftNext] 对称：
      *   - `_nextTextChapter` ← 旧 `_curTextChapter`
@@ -344,17 +360,17 @@ class ReaderChapterController(
      *   - `_currentChapterIndex` ← curIdx - 1
      *   - `_chapterContent` ← prevContent（来自 _prevPreloadedChapter / prevChapterCache）
      *   - `_renderedChapter` ← 新章 metadata，**initialChapterPosition = 末尾**让
-     *     CanvasRenderer 启动到末页（PREV 跨章对齐 Legado moveToPrevChapter 行为）
+     *     CanvasRenderer 启动到末页（PREV 跨章对齐参照实现 moveToPrevChapter 行为）
      *   - `_nextPreloadedChapter` ← (curIdx, oldCurTitle, oldCurContent)
      *   - `_prevPreloadedChapter` ← null
      */
     /**
-     * 同步提交跨章 PREV（仿 Legado [外部开源阅读器实现]）。
+     * 同步提交跨章 PREV（参考成熟开源阅读器实现的跨章 PREV 指针腾挪）。
      *
      * @param toLast `true`（**默认**）= 跳上一章**末页**（手势 PREV 连续阅读语义，常见路径）；
      *               `false` = 跳上一章**章头**（按钮 PREV，显式覆盖默认）。
      *
-     * 设计对齐 Legado：default 设为手势场景（更常见），按钮调用方显式传 `false`。
+     * 设计对齐参照实现：default 设为手势场景（更常见），按钮调用方显式传 `false`。
      * 详见 MEMORY.md「阅读器导航语义」段。
      */
     fun commitChapterShiftPrev(toLast: Boolean = true): Boolean {
@@ -381,7 +397,7 @@ class ReaderChapterController(
                 )
                 return false
             }
-        // 仿 legado ReadBook.moveToPrevChapter：_prevTextChapter 未就绪时不 REJECT，
+        // 仿参照实现 ReadBook.moveToPrevChapter：_prevTextChapter 未就绪时不 REJECT，
         // 改为推进 index + 置 _curTextChapter = null，由 CanvasRenderer 主路径重排。
         // 连点 PREV 不再落回 loadChapter，避免 coordinator REBUILD 整屏闪。
         val prevCh = _prevTextChapter.value
@@ -390,7 +406,7 @@ class ReaderChapterController(
             AppLog.info(
                 "ReadBook",
                 "commitChapterShiftPrev PREV-NOT-LAID-OUT (cur=$curIdx→$prevIdx) | " +
-                    "fall through to sync shift + async layout (legado-style)" +
+                    "fall through to sync shift + async layout (同步窗口)" +
                     " curCh=${_curTextChapter.value?.chapterIndex}" +
                     " nextCh=${_nextTextChapter.value?.chapterIndex}",
             )
@@ -413,6 +429,7 @@ class ReaderChapterController(
             index = prevIdx,
             title = chapterList[prevIdx].title,
             content = prevContent,
+            contentVersion = System.nanoTime(),
             // Bug 3 修复：按钮 PREV 跳章头（与"下一章"按钮对称）。
             // **Bug 3 后续修复**（手势 PREV bug）：按 MEMORY.md 「阅读器导航语义」铁则，
             // 手势 PREV（仿真翻页 / 滑动 / 覆盖 / 竖排手势）应跳**上一章末页**——连续阅读
@@ -426,15 +443,15 @@ class ReaderChapterController(
         _nextPreloadedChapter.value = PreloadedReaderChapter(curIdx, oldCurTitle, oldCurContent)
         _prevPreloadedChapter.value = null
         // 与 initialProgress=0 / initialChapterPosition=0 保持一致：上一章按钮跳章头（Bug 3）
-        if (::scrollProgressState.isInitialized) scrollProgressState.value = 0
-        if (::visiblePageState.isInitialized) {
+        scrollProgressState.value = 0
+        run {
             visiblePageState.value = visiblePageState.value.copy(
                 chapterIndex = prevIdx,
                 title = chapterList[prevIdx].title,
                 chapterPosition = 0,
             )
         }
-        if (::navigateDirectionState.isInitialized) navigateDirectionState.value = -1
+        shared.commitNavigateDirection(-1, "commitChapterShiftPrev")
         clearHitTracking()
 
         scope.launch(Dispatchers.IO) {
@@ -491,11 +508,11 @@ class ReaderChapterController(
         return regexCache.getOrPut(pattern) { Regex(pattern) }
     }
 
-    /** Provided by the progress controller for coordinated state updates */
-    internal lateinit var visiblePageState: MutableStateFlow<VisibleReaderPage>
-    internal lateinit var scrollProgressState: MutableStateFlow<Int>
-    internal lateinit var navigateDirectionState: MutableStateFlow<Int>
-    internal lateinit var linkedBooksState: MutableStateFlow<List<Book>>
+    // ── 共享状态别名（真值在 ReaderSharedState，保留旧属性名减小 diff）──
+    private val visiblePageState get() = shared._visiblePage
+    private val scrollProgressState get() = shared._scrollProgress
+    private val navigateDirectionState get() = shared._navigateDirection
+    private val linkedBooksState get() = shared._linkedBooks
 
     fun isWebBook(book: Book): Boolean {
         return book.format == com.morealm.app.domain.entity.BookFormat.WEB ||
@@ -529,12 +546,13 @@ class ReaderChapterController(
             index = 0,
             title = title,
             content = content,
+            contentVersion = System.nanoTime(),
             initialProgress = 0,
             restoreToken = System.nanoTime(),
         )
         visiblePageState.value = VisibleReaderPage(0, title, "0.0%", 0)
         scrollProgressState.value = 0
-        navigateDirectionState.value = 0
+        shared.commitNavigateDirection(0, "loadBook reset")
         _loading.value = false
     }
 
@@ -563,29 +581,29 @@ class ReaderChapterController(
 
                     // Show chapters immediately, load first chapter
                     val progress = bookRepo.getProgress(bookId)
-                    val startIndex = (progress?.chapterIndex ?: book.lastReadChapter)
-                        .coerceIn(0, (cachedChapters.size - 1).coerceAtLeast(0))
+                    val resumeCursor = resolveReaderResumeCursor(book, progress, cachedChapters)
+                    val startIndex = resumeCursor.chapterIndex
                     lastPreCacheCenter = startIndex
-                    val savedScrollProgress = estimateChapterProgress(book, startIndex, cachedChapters.size)
-                    // DB 容灾：progress?.chapterPosition 可能被旧 bug 刷成 0（ViewModel init
-                    // 阶段 combine collector 初始 emit 抢跑），此时回退到 book.lastReadPosition
-                    // 作为兜底——后者由 saveProgress 同步写入 book 表，不受 reading_progress 表
-                    // 被冲的影响。两者都为 0 时才是真正的章首。
-                    val savedChapterPosition = run {
-                        val fromProgress = progress?.chapterPosition ?: 0
-                        if (fromProgress > 0) fromProgress else book.lastReadPosition
-                    }
+                    val savedScrollProgress = resumeCursor.chapterProgress
+                    val savedChapterPosition = resumeCursor.chapterPosition
                     AppLog.info(
                         "BookmarkDebug",
                         "loadBook ENTRY (web) bookId=$bookId startIndex=$startIndex" +
                             " savedScrollProgress=$savedScrollProgress savedChapterPosition=$savedChapterPosition" +
+                            " cursorSource=${resumeCursor.source}" +
+                            " |" +
                             " bookLastReadChapter=${book.lastReadChapter}" +
                             " bookLastReadPosition=${book.lastReadPosition}" +
                             " dbProgress.chapterIndex=${progress?.chapterIndex}" +
                             " dbProgress.chapterPosition=${progress?.chapterPosition}",
                     )
                     scrollProgressState.value = savedScrollProgress
-                    loadChapter(startIndex, restoreProgress = savedScrollProgress, restoreChapterPosition = savedChapterPosition)
+                    loadChapter(
+                        startIndex,
+                        restoreProgress = savedScrollProgress,
+                        restoreChapterPosition = savedChapterPosition,
+                        restoreAnchorSnippet = resumeCursor.anchorSnippet,
+                    )
 
                     // Refresh chapters in background (non-blocking)
                     scope.launch(Dispatchers.IO) {
@@ -607,11 +625,18 @@ class ReaderChapterController(
                     if (book.folderId != null) {
                         val folderBooks = bookRepo.getBooksByFolderId(book.folderId!!)
                             .sortedNaturalBy { it.title }
-                        linkedBooksState.value = folderBooks.filter { it.id != bookId }
+                        shared.commitLinkedBooks(folderBooks.filter { it.id != bookId }, "loadBook folder scan")
                     }
                     return
                 }
             }
+
+            // 本地书章节 DB 缓存：命中 = 跳过全文件解析（1GB TXT 二次打开秒开）。
+            // usedChapterCache 时下方 saveChapters 也跳过（章节本来就来自 DB，万章书免重写）；
+            // localFingerprint 非 null 时在 totalChapters 写回处一并回填（合并成一次 update，
+            // 防止两次独立 update 用旧 book 对象互相覆盖）。
+            var usedChapterCache = false
+            var localFingerprint: com.morealm.app.domain.storage.LocalFileFingerprint.Fingerprint? = null
 
             var chapters: List<BookChapter> = if (isWebBook) {
                 try {
@@ -637,10 +662,54 @@ class ReaderChapterController(
                     return
                 }
                 val uri = Uri.parse(localPath)
-                val customTxtRegex = prefs.customTxtChapterRegex.first()
-                val rawChapters = LocalBookParser.parseChapters(context, uri, book.format, customTxtRegex)
-                val mapped = rawChapters.map { ch ->
-                    if (ch.bookId != bookId) ch.copy(id = "${bookId}_${ch.index}", bookId = bookId) else ch
+
+                // ── 文件指纹：真打不开 → 明确兜底提示（原位引用导入后文件可能被用户移动/删除）──
+                // 注意指纹取不到 ≠ 文件丢失：奇葩 provider 可能 stat 不了但能读——那种情况
+                // 跳过缓存直接解析（localFingerprint 留 null，不回填、不误拦）。
+                val fingerprint = withContext(Dispatchers.IO) {
+                    com.morealm.app.domain.storage.LocalFileFingerprint.of(context, uri)
+                }
+                if (fingerprint == null) {
+                    val readable = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { } != null
+                        }.getOrDefault(false)
+                    }
+                    if (!readable) {
+                        AppLog.warn("Chapter", "Local file inaccessible: $localPath")
+                        publishReaderError(
+                            title = "文件已移动或删除",
+                            detail = "找不到这本书的源文件，或访问授权已失效。\n\n" +
+                                "如果文件还在设备上，请重新导入一次即可继续阅读（阅读进度会保留）。\n\n" +
+                                "原文件位置：\n$localPath",
+                        )
+                        return
+                    }
+                    AppLog.warn("Chapter", "Fingerprint unavailable but file readable, chapter cache disabled: $localPath")
+                }
+                localFingerprint = fingerprint
+
+                // ── 章节 DB 缓存：指纹一致直接用，跳过全文件解析 ──
+                val cachedChapters = withContext(Dispatchers.IO) {
+                    bookRepo.getChaptersList(bookId)
+                }
+                val mapped: List<BookChapter>
+                if (fingerprint != null && cachedChapters.isNotEmpty() &&
+                    com.morealm.app.domain.storage.LocalFileFingerprint.matches(book.fileSize, book.fileMtime, fingerprint)
+                ) {
+                    usedChapterCache = true
+                    mapped = cachedChapters
+                    AppLog.info(
+                        "Chapter",
+                        "Local chapter cache hit: ${cachedChapters.size} chapters " +
+                            "(size=${fingerprint.size} mtime=${fingerprint.mtime})",
+                    )
+                } else {
+                    val customTxtRegex = prefs.customTxtChapterRegex.first()
+                    val rawChapters = LocalBookParser.parseChapters(context, uri, book.format, customTxtRegex)
+                    mapped = rawChapters.map { ch ->
+                        if (ch.bookId != bookId) ch.copy(id = "${bookId}_${ch.index}", bookId = bookId) else ch
+                    }
                 }
 
                 if (book.format == com.morealm.app.domain.entity.BookFormat.EPUB) {
@@ -712,43 +781,65 @@ class ReaderChapterController(
             _chapters.value = chapters
             // 仅持久化真实 toc；fallback placeholder 仅用 in-memory 让 reader 能加载内容
             // 用户下次重新打开时尝试 web fetch 重新拉真实 toc（不会被 fallback wipe 锁死）。
-            if (!isFallback) {
+            // 章节缓存命中时同样跳过——章节本来就来自 DB，万章书重写一遍纯浪费。
+            if (!isFallback && !usedChapterCache) {
                 bookRepo.saveChapters(bookId, chapters)
             }
-            AppLog.info("Chapter", "Parsed ${chapters.size} chapters${if (isFallback) " (fallback, not persisted)" else ""}")
+            AppLog.info(
+                "Chapter",
+                "Parsed ${chapters.size} chapters" +
+                    if (isFallback) " (fallback, not persisted)"
+                    else if (usedChapterCache) " (from DB cache)"
+                    else "",
+            )
 
-            if (book.totalChapters != chapters.size) {
-                bookRepo.update(book.copy(totalChapters = chapters.size))
+            // totalChapters 变化 / 本地书指纹回填合并成**一次** update ——
+            // 两次独立 update 会用各自的旧 book 快照互相覆盖对方刚写的列。
+            // fallback placeholder（web 1 章占位）历史上也会写 totalChapters，保持不变。
+            val updatedBook = book.copy(
+                totalChapters = chapters.size,
+                fileSize = localFingerprint?.size ?: book.fileSize,
+                fileMtime = localFingerprint?.mtime ?: book.fileMtime,
+            )
+            if (updatedBook != book) {
+                bookRepo.update(updatedBook)
+                // 必须同步刷新 _book.value：ReaderProgressController.saveProgressLocked 用
+                // chapterController.book.value 做**整行** update(book.copy(lastRead...))——
+                // 若这里不刷新，首次翻页存进度就会拿旧快照把刚回填的 fileSize/fileMtime
+                // 清回 0，章节缓存永远不会命中（静默失效，极难排查）。
+                _book.value = updatedBook
             }
 
             val progress = bookRepo.getProgress(bookId)
-            val startIndex = (progress?.chapterIndex ?: book.lastReadChapter)
-                .coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+            val resumeCursor = resolveReaderResumeCursor(_book.value ?: book, progress, chapters)
+            val startIndex = resumeCursor.chapterIndex
             lastPreCacheCenter = startIndex
 
-            val savedScrollProgress = estimateChapterProgress(book, startIndex, chapters.size)
-            // DB 容灾（同 web 路径注释）：progress?.chapterPosition 被旧 bug 刷 0 时
-            // 回退到 book.lastReadPosition。
-            val savedChapterPosition = run {
-                val fromProgress = progress?.chapterPosition ?: 0
-                if (fromProgress > 0) fromProgress else book.lastReadPosition
-            }
+            val savedScrollProgress = resumeCursor.chapterProgress
+            val savedChapterPosition = resumeCursor.chapterPosition
             AppLog.info(
                 "BookmarkDebug",
                 "loadBook ENTRY (local) bookId=$bookId startIndex=$startIndex" +
                     " savedScrollProgress=$savedScrollProgress savedChapterPosition=$savedChapterPosition" +
+                    " cursorSource=${resumeCursor.source}" +
+                    " |" +
                     " bookLastReadChapter=${book.lastReadChapter}" +
                     " bookLastReadPosition=${book.lastReadPosition}" +
                     " dbProgress.chapterIndex=${progress?.chapterIndex}" +
                     " dbProgress.chapterPosition=${progress?.chapterPosition}",
             )
             scrollProgressState.value = savedScrollProgress
-            loadChapter(startIndex, restoreProgress = savedScrollProgress, restoreChapterPosition = savedChapterPosition)
+            loadChapter(
+                startIndex,
+                restoreProgress = savedScrollProgress,
+                restoreChapterPosition = savedChapterPosition,
+                restoreAnchorSnippet = resumeCursor.anchorSnippet,
+            )
 
             if (book.folderId != null) {
                 val folderBooks = bookRepo.getBooksByFolderId(book.folderId!!)
                     .sortedNaturalBy { it.title }
-                linkedBooksState.value = folderBooks.filter { it.id != bookId }
+                shared.commitLinkedBooks(folderBooks.filter { it.id != bookId }, "reloadLinkedBooks")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -769,7 +860,13 @@ class ReaderChapterController(
         }
     }
 
-    fun loadChapter(index: Int, restoreProgress: Int = 0, restoreChapterPosition: Int = 0) {
+    fun loadChapter(
+        index: Int,
+        restoreProgress: Int = 0,
+        restoreChapterPosition: Int = 0,
+        /** 锚点 v2 正文快照 —— 续读 / 跳书签时透传给渲染 Host 做内容自校验/重定位。 */
+        restoreAnchorSnippet: String = "",
+    ) {
         val chapterList = _chapters.value
         if (index < 0 || index >= chapterList.size) return
 
@@ -838,7 +935,7 @@ class ReaderChapterController(
                             val localPath = book.localPath ?: ""
                             LocalBookParser.readChapter(context, Uri.parse(localPath), book.format, chapter)
                         }
-                        val replaced = applyReplaceRules(raw)
+                        val replaced = applyReplaceRules(raw, chapterIndex = index)
                         // [DIAGNOSTIC 2026-05-10] 临时排查繁简反复切换后仍是繁体的问题。
                         val capturedMode = chineseConvertMode()
                         AppLog.info(
@@ -864,6 +961,8 @@ class ReaderChapterController(
                         " sample='${content.take(20).replace("\n", "\\n")}'",
                 )
 
+                _replaceSupported.value = !WireMarkerGuard.containsWireMarkers(content)
+
                 // Publish new chapter content FIRST, before clearing old preloaded data.
                 // This ensures the UI always has valid content to display during the
                 // transition, preventing the page-0 flash on backward navigation.
@@ -872,8 +971,10 @@ class ReaderChapterController(
                     index = index,
                     title = chapter.title,
                     content = content,
+                    contentVersion = System.nanoTime(),
                     initialProgress = targetProgress,
                     initialChapterPosition = targetChapterPosition,
+                    initialAnchorSnippet = restoreAnchorSnippet,
                     restoreToken = System.nanoTime(),
                 )
                 _currentChapterIndex.value = index
@@ -929,6 +1030,7 @@ class ReaderChapterController(
                     index = index,
                     title = chapter.title.ifBlank { title },
                     content = errorContent,
+                    contentVersion = System.nanoTime(),
                     initialProgress = 0,
                     initialChapterPosition = 0,
                     restoreToken = System.nanoTime(),
@@ -936,7 +1038,7 @@ class ReaderChapterController(
                 _currentChapterIndex.value = index
                 visiblePageState.value = VisibleReaderPage(index, chapter.title.ifBlank { title }, "0.0%", 0)
                 scrollProgressState.value = 0
-                navigateDirectionState.value = 0
+                shared.commitNavigateDirection(0, "loadChapter reset")
             } finally {
                 if (loadToken == chapterLoadToken) {
                     _loading.value = false
@@ -957,7 +1059,7 @@ class ReaderChapterController(
                     val localPath = book.localPath ?: return@withContext
                     LocalBookParser.readChapter(context, Uri.parse(localPath), book.format, chapterList[nextIndex])
                 }
-                val replaced = applyReplaceRules(raw)
+                val replaced = applyReplaceRules(raw, chapterIndex = nextIndex)
                 val converted = com.morealm.app.core.text.ChineseConverter.convert(replaced, chineseConvertMode())
                 _nextPreloadedChapter.value = PreloadedReaderChapter(nextIndex, chapterList[nextIndex].title, converted)
             }
@@ -983,7 +1085,7 @@ class ReaderChapterController(
                     val localPath = book.localPath ?: return@withContext
                     LocalBookParser.readChapter(context, Uri.parse(localPath), book.format, chapterList[prevIndex])
                 }
-                val replaced = applyReplaceRules(raw)
+                val replaced = applyReplaceRules(raw, chapterIndex = prevIndex)
                 val converted = com.morealm.app.core.text.ChineseConverter.convert(replaced, chineseConvertMode())
                 _prevPreloadedChapter.value = PreloadedReaderChapter(prevIndex, chapterList[prevIndex].title, converted)
             }
@@ -1189,12 +1291,24 @@ class ReaderChapterController(
      * [hitTitleRules] 暴露给 UI。
      *
      * 「真命中」语义：rule.replace 真的改变了内容才算（含正则全局替换零次匹配 → 不算命中）。
-     * 这与 Legado curTextChapter.effectiveReplaceRules 等价。
+     * 这与参照实现 curTextChapter.effectiveReplaceRules 等价。
      *
      * 切章时：在 setChapterIndex / loadCurrentChapter 头部调用 [clearHitTracking] 重置。
      */
     private val hitContentRulesSet = java.util.Collections.synchronizedSet(linkedSetOf<com.morealm.app.domain.entity.ReplaceRule>())
     private val hitTitleRulesSet = java.util.Collections.synchronizedSet(linkedSetOf<com.morealm.app.domain.entity.ReplaceRule>())
+
+    /**
+     * 当前章内容是否**支持**替换规则 —— 即内容不是带排版 marker 的 EPUB 精排 wire 串。
+     *
+     * 选区菜单据此决定要不要给出「替换」按钮：wire 内容上替换规则被
+     * [skipReplaceForWireContent] 整章拦掉，给了按钮也是静默无效，不如不给。
+     *
+     * 判据取内容本身而不是书籍格式 —— 同一本 EPUB 里纯文本章节与精排章节可以并存，
+     * 按格式一刀切会误伤。
+     */
+    private val _replaceSupported = MutableStateFlow(false)
+    val replaceSupported: StateFlow<Boolean> = _replaceSupported.asStateFlow()
 
     private val _hitContentRules = MutableStateFlow<List<com.morealm.app.domain.entity.ReplaceRule>>(emptyList())
     val hitContentRules: StateFlow<List<com.morealm.app.domain.entity.ReplaceRule>> = _hitContentRules.asStateFlow()
@@ -1264,17 +1378,208 @@ class ReaderChapterController(
         scope.launch(Dispatchers.Main) { loadChapter(idx) }
     }
 
+    /**
+     * TXT 原文件写回后强制重建章节字节偏移，并同步刷新 DB 与当前阅读器状态。
+     * 旧章节表绝不能继续使用：任意长度变化都会让后续 start/endPosition 全部失效。
+     */
+    suspend fun reparseLocalTxtAfterEdit(preferredChapterIndex: Int) {
+        val book = _book.value ?: error("书籍尚未加载")
+        require(book.format == BookFormat.TXT && !book.localPath.isNullOrBlank()) {
+            "仅支持编辑本地 TXT"
+        }
+        val uri = Uri.parse(book.localPath)
+        LocalBookParser.clearCharsetCache(uri)
+        LocalBookParser.releaseTxtBuffer()
+        val customRegex = prefs.customTxtChapterRegex.first()
+        val fresh = LocalBookParser.parseChapters(context, uri, BookFormat.TXT, customRegex)
+            .map { item ->
+                if (item.bookId == bookId) item
+                else item.copy(id = "${bookId}_${item.index}", bookId = bookId)
+            }
+        check(fresh.isNotEmpty()) { "替换后未能重新解析章节" }
+        bookRepo.saveChapters(bookId, fresh)
+        val fingerprint = com.morealm.app.domain.storage.LocalFileFingerprint.of(context, uri)
+        val updated = book.copy(
+            totalChapters = fresh.size,
+            fileSize = fingerprint?.size ?: 0L,
+            fileMtime = fingerprint?.mtime ?: 0L,
+        )
+        bookRepo.update(updated)
+        _book.value = updated
+        _chapters.value = fresh
+        clearPreloadedChapters()
+        val targetIndex = preferredChapterIndex.coerceIn(0, fresh.lastIndex)
+        val previousRenderToken = _renderedChapter.value.restoreToken
+        loadChapter(targetIndex)
+        // loadChapter 内部启动异步读取。必须等新正文真正发布后再向 UI 返回“替换成功”，
+        // 否则用户立刻关闭搜索面板时仍会看到旧页，只能退出重进才误以为生效。
+        kotlinx.coroutines.withTimeout(10_000L) {
+            _renderedChapter.first { rendered ->
+                rendered.index == targetIndex && rendered.restoreToken != previousRenderToken
+            }
+        }
+    }
+
     private fun publishHits() {
         _hitContentRules.value = hitContentRulesSet.toList()
         _hitTitleRules.value = hitTitleRulesSet.toList()
     }
 
-    suspend fun applyReplaceRules(content: String, isTitle: Boolean = false): String {
+    /**
+     * 解析当前章内 `<a href>` 目标为纯文本（脚注气泡数据源）。
+     *
+     * 仅本地 EPUB 有内链语义；WEB/TXT/MOBI → null。href 相对基准 = 当前章 `chapter.url`。
+     * IO 内联在协程里做（打开 zip + 流式扫一个 spine 文件，几十 ms 量级，气泡场景可接受）。
+     */
+    suspend fun resolveEpubLinkText(href: String): String? = withContext(Dispatchers.IO) {
+        val book = _book.value ?: return@withContext null
+        if (book.format != BookFormat.EPUB) return@withContext null
+        val localPath = book.localPath ?: return@withContext null
+        val chapter = _chapters.value.getOrNull(_currentChapterIndex.value) ?: return@withContext null
+        runCatching {
+            EpubParser.readLinkTargetText(context, Uri.parse(localPath), chapter.url, href)
+        }.onFailure {
+            AppLog.warn("Chapter", "resolveEpubLinkText failed href='$href': ${it.message}")
+        }.getOrNull()
+    }
+
+    /**
+     * 书内 `<a href>` → 章节跳转目标（目录页超链接）。纯路径匹配，不开书。
+     *
+     * 匹配优先级：
+     *  1. 完整 `file#frag` 命中 navPoint（同 xhtml 多 navPoint 书，chapter.url 含 fragment）
+     *  2. 无 fragment：按文件匹配整章（多 navPoint 共享文件时取第一个 = 章头）
+     *  3. 有 fragment 但不是 navPoint → null，交给脚注提取；提取失败后调用方
+     *     用 [fallbackToFile]=true 重查，退回整章跳转（锚点在章内某处的粗定位）
+     *
+     * @return 章节 index（喂 loadChapter，章头语义）；无法对应任何章节 → null
+     */
+    fun resolveEpubLinkChapterIndex(
+        href: String,
+        fallbackToFile: Boolean = false,
+        sourceChapterIndex: Int = _currentChapterIndex.value,
+    ): Int? {
+        val book = _book.value ?: return null
+        if (book.format != BookFormat.EPUB) return null
+        val chapters = _chapters.value
+        val current = chapters.getOrNull(sourceChapterIndex) ?: return null
+        val filePart = href.substringBefore('#')
+        if (filePart.isEmpty()) return null // 同文件锚 = 脚注/章内锚，不做章跳转
+        val fragment = href.substringAfter('#', "")
+        val target = resolveRelativeHref(current.url.substringBeforeLast("#"), filePart)
+        if (fragment.isNotEmpty()) {
+            val exact = chapters.indexOfFirst { it.url == "$target#$fragment" }
+            if (exact >= 0) return exact
+            if (!fallbackToFile) return null
+        }
+        return chapters.indexOfFirst { it.url.substringBeforeLast("#") == target }
+            .takeIf { it >= 0 }
+    }
+
+    /**
+     * 批量判定某个已排版章节里的链接目标是否真实存在。
+     *
+     * [sourceChapterIndex] 必须来自产出这些 LinkRange 的 layout，不能偷用当前章：相邻章
+     * 已预排版时，两个章节的相对 `notes.xhtml#x` 基准目录可能不同。纯章节跳转先用目录
+     * 表判定；剩余 fragment 共用一次 EPUB 打开提取文本；最后按目标文件存在做粗跳转兜底。
+     */
+    suspend fun resolveEpubLinkRanges(
+        sourceChapterIndex: Int,
+        links: List<com.morealm.epub.render.LinkRange>,
+    ): List<com.morealm.epub.render.LinkRange> = withContext(Dispatchers.IO) {
+        if (links.isEmpty()) return@withContext emptyList()
+        val book = _book.value ?: return@withContext emptyList()
+        if (book.format != BookFormat.EPUB) return@withContext emptyList()
+        val localPath = book.localPath ?: return@withContext emptyList()
+        val chapter = _chapters.value.getOrNull(sourceChapterIndex) ?: return@withContext emptyList()
+
+        val direct = HashSet<String>()
+        val textCandidates = LinkedHashSet<String>()
+        for (href in links.map { it.href }.distinct()) {
+            when {
+                href.startsWith("http://", ignoreCase = true) ||
+                    href.startsWith("https://", ignoreCase = true) -> direct.add(href)
+                resolveEpubLinkChapterIndex(
+                    href = href,
+                    sourceChapterIndex = sourceChapterIndex,
+                ) != null -> direct.add(href)
+                else -> textCandidates.add(href)
+            }
+        }
+
+        val textResolvable = runCatching {
+            EpubParser.findResolvableLinkHrefs(
+                context = context,
+                uri = Uri.parse(localPath),
+                baseChapterUrl = chapter.url,
+                hrefs = textCandidates,
+            )
+        }.onFailure {
+            AppLog.warn(
+                "Chapter",
+                "resolveEpubLinkRanges failed chapter=$sourceChapterIndex: ${it.message}",
+            )
+        }.getOrDefault(emptySet())
+
+        links.filter { link ->
+            link.href in direct || link.href in textResolvable ||
+                resolveEpubLinkChapterIndex(
+                    href = link.href,
+                    fallbackToFile = true,
+                    sourceChapterIndex = sourceChapterIndex,
+                ) != null
+        }
+    }
+
+    /**
+     * 相对 href 解析，行为对齐 epub-lib ChapterReader.resolveRelative（internal 不可见，
+     * 同款 URI resolve + 只解 %xx 不动 `+`）—— 保证章跳转与脚注提取算出同一目标路径。
+     */
+    private fun resolveRelativeHref(baseHref: String, src: String): String {
+        if (src.isEmpty()) return src
+        return try {
+            val normalized = java.net.URI(baseHref).resolve(src).normalize().toString()
+            java.net.URLDecoder.decode(normalized.replace("+", "%2B"), "UTF-8")
+        } catch (_: Exception) {
+            src
+        }
+    }
+
+    /**
+     * EPUB 精排内容是带排版 marker 的 wire 串，任何全文 regex 都可能打碎协议
+     * （2026-07-26：一条断行合并规则把行首 BlockStyle marker 并进行中，翻页层只剥行首
+     * marker → marker 字面量画进正文）。含 marker 时整章跳过替换规则。
+     *
+     * 标题不含 marker，这里只是让两个入口共用同一判断。
+     */
+    private fun skipReplaceForWireContent(content: String, isTitle: Boolean): Boolean {
+        if (!WireMarkerGuard.containsWireMarkers(content)) return false
+        AppLog.info(
+            "Chapter",
+            "replace rules skipped: content carries layout wire markers " +
+                "(isTitle=$isTitle len=${content.length})",
+        )
+        return true
+    }
+
+    suspend fun applyReplaceRules(
+        content: String,
+        isTitle: Boolean = false,
+        /**
+         * 当前章号 —— 用来筛掉「只对某一章生效」的规则（[ReplaceRule.chapterIndex] 非 null）。
+         * 传 null = 不做章节筛选，只应用全书规则（预加载 / 详情页兜底等无明确章号的场景）。
+         */
+        chapterIndex: Int? = null,
+    ): String {
         if (cachedReplaceRules.isEmpty()) return content
+        if (skipReplaceForWireContent(content, isTitle)) return content
         var result = content
         var anyHit = false
         for (rule in cachedReplaceRules) {
             if (!rule.enabled || !rule.isValid()) continue
+            // 章节作用域：null = 全书；非 null 只在该章生效。调用方没给章号时（chapterIndex
+            // == null）一律跳过限章规则 —— 宁可不生效也不要错章生效。
+            if (rule.chapterIndex != null && rule.chapterIndex != chapterIndex) continue
             if (isTitle && !rule.scopeTitle) continue
             if (!isTitle && !rule.scopeContent) continue
             val before = result
@@ -1299,15 +1604,40 @@ class ReaderChapterController(
             }
         }
         if (anyHit) publishHits()
+        logReplaceOutcome(isTitle, chapterIndex, content, result)
         return result
     }
 
-    fun applyLoadedReplaceRulesSync(content: String, isTitle: Boolean = false): String {
+    /**
+     * 替换规则是否真落到文本上 —— 命中与否都留一条痕。
+     *
+     * 「规则加了但正文没变化」是高频反馈，而这条链原先只有被 [skipReplaceForWireContent]
+     * 拦掉时才出声，真命中/全落空一律静默，排查时无从下手。debug 级：release 不输出，
+     * 且 `cachedReplaceRules` 为空时调用方已提前 return，没配规则的用户不会看到。
+     */
+    private fun logReplaceOutcome(isTitle: Boolean, chapterIndex: Int?, before: String, after: String) {
+        val hit = if (isTitle) hitTitleRulesSet.size else hitContentRulesSet.size
+        AppLog.debug(
+            "Chapter",
+            "replace applied: rules=${cachedReplaceRules.size} hit=$hit isTitle=$isTitle " +
+                "chapterIndex=$chapterIndex len=${before.length}->${after.length}",
+        )
+    }
+    private fun applyLoadedReplaceRulesSync(
+        content: String,
+        isTitle: Boolean = false,
+        /** 见 [applyReplaceRules] 同名参数。 */
+        chapterIndex: Int? = null,
+    ): String {
         if (cachedReplaceRules.isEmpty()) return content
+        if (skipReplaceForWireContent(content, isTitle)) return content
         var result = content
         var anyHit = false
         for (rule in cachedReplaceRules) {
             if (!rule.enabled || !rule.isValid()) continue
+            // 章节作用域：null = 全书；非 null 只在该章生效。调用方没给章号时（chapterIndex
+            // == null）一律跳过限章规则 —— 宁可不生效也不要错章生效。
+            if (rule.chapterIndex != null && rule.chapterIndex != chapterIndex) continue
             if (isTitle && !rule.scopeTitle) continue
             if (!isTitle && !rule.scopeContent) continue
             val before = result
@@ -1328,6 +1658,31 @@ class ReaderChapterController(
         return result
     }
 
+    /**
+     * 在结构化树的 **span 级**应用替换规则与繁简转换。
+     *
+     * 相比旧的「flatten 成串再整串替换」有三处实质变化：
+     *
+     *  1. **结构永不丢失**。旧路径用 `converted == flattened` 判断结构是否还对得上，不等就
+     *     整棵树丢弃、降级回纯字符串排版，背景 / 边框 / 嵌套装饰随之全没。而只要用户开了
+     *     繁简转换，任何含中文的章节都必然不等 —— 精排对这批用户是恒定失效的。
+     *  2. **替换规则对 EPUB 精排内容重新生效**。span 文本不含 wire marker，不必再走
+     *     [skipReplaceForWireContent] 整章跳过，也就不会有 marker 被挤进正文渲染成字面量。
+     *  3. **匹配范围收窄到单个 span**，跨样式边界的词组匹配不到。旧路径同样匹配不到
+     *     （marker 横在中间），故不构成回退。
+     *
+     * 无规则且未开繁简时 [StructuredChapterContent.mapText] 原样返回入参，不产生拷贝。
+     */
+    private fun applyTextTransforms(structured: StructuredChapterContent): StructuredChapterContent {
+        val mode = chineseConvertMode()
+        val hasRules = cachedReplaceRules.isNotEmpty()
+        if (!hasRules && mode == 0) return structured
+        return structured.mapText { text ->
+            val replaced = if (hasRules) applyLoadedReplaceRulesSync(text) else text
+            if (mode == 0) replaced else ChineseConverter.convert(replaced, mode)
+        }
+    }
+
     // ── Error Content Helpers ──
 
     fun readerErrorContent(title: String, detail: String): String {
@@ -1339,7 +1694,7 @@ class ReaderChapterController(
             append("\n\n")
             append(readableDetail)
             append("\n\n")
-            append("可以返回搜索页换一个书源，或稍后重试。")
+            append("可以点击屏幕中央呼出菜单 → 「换源」换一个书源，或稍后重试。")
         }
     }
 
@@ -1390,13 +1745,6 @@ class ReaderChapterController(
                 if (token.length <= segmentLength) token else token.chunked(segmentLength).joinToString("\n")
             }
         }
-    }
-
-    fun estimateChapterProgress(book: Book, chapterIndex: Int, chapterCount: Int): Int {
-        if (chapterCount <= 0 || book.readProgress <= 0f) return 0
-        val chapterFloat = book.readProgress.coerceIn(0f, 1f) * chapterCount
-        val inChapter = chapterFloat - chapterIndex
-        return (inChapter * 100f).toInt().coerceIn(0, 100)
     }
 
     fun onScrollNearBottom() {
@@ -1453,8 +1801,16 @@ class ReaderChapterController(
                         epubContainingBlockWidthPx = epubContainingBlockWidthPx,
                     )
                 }
-                val replaced = applyReplaceRules(raw)
-                com.morealm.app.core.text.ChineseConverter.convert(replaced, chineseConvertMode())
+                val replaced = applyReplaceRules(raw, chapterIndex = index)
+                val converted = com.morealm.app.core.text.ChineseConverter.convert(replaced, chineseConvertMode())
+                // 本地 TXT 首行缩进归一化（详见 [normalizeTxtParagraphIndent]）：纯文本路径
+                // 没有 ContentProcessor 预埋的段首 "　　"，统一在此补齐，让 TXT 在滚动 /
+                // 翻页两种模式下都有与网络书一致的首行缩进。
+                if (book.format == com.morealm.app.domain.entity.BookFormat.TXT) {
+                    normalizeTxtParagraphIndent(converted)
+                } else {
+                    converted
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // 结构化并发的取消传递必须重抛，不能吞，否则上层 launch 会以为该协程「成功完成」
@@ -1462,6 +1818,94 @@ class ReaderChapterController(
         } catch (e: Exception) {
             AppLog.warn("Chapter", "fetchAndPrepareChapter($index) failed: ${e.message}", e)
             null
+        }
+    }
+
+    /**
+     * page-level 阅读器专用入口。EPUB 保留 StructuredChapterContent 的 section/CSS/背景
+     * 作用域；其他格式以及实际命中内容替换的 EPUB 继续使用稳定的字符串路径。
+     */
+    suspend fun fetchAndPrepareScrollChapter(
+        index: Int,
+        epubContainingBlockWidthPx: Int = 0,
+    ): ScrollChapterContent? {
+        val chapterList = _chapters.value
+        if (index !in chapterList.indices) return null
+        val book = _book.value ?: return null
+        val chapter = chapterList[index]
+
+        if (isWebBook(book) || book.format != BookFormat.EPUB) {
+            val text = fetchAndPrepareChapter(index, epubContainingBlockWidthPx) ?: return null
+            return ScrollChapterContent(index, chapter.title, plainContent = text)
+        }
+
+        val localPath = book.localPath ?: return null
+        return try {
+            val structured = withContext(Dispatchers.IO) {
+                EpubParser.readChapterStructured(
+                    context = context,
+                    uri = Uri.parse(localPath),
+                    chapter = chapter,
+                    containingBlockWidthPx = epubContainingBlockWidthPx,
+                )
+            }
+            // 判据是「画出来是不是空的」而非「有没有文字」：卷首整页插画章正文常常只有
+            // 一个空格，内容全在 body 背景里。用 isEmpty() 会把这类章降级回字符串路径，
+            // 背景连同整棵结构树一起丢掉，绘制层根本不会被调用。
+            if (!structured.hasRenderableContent()) {
+                val fallback = fetchAndPrepareChapter(index, epubContainingBlockWidthPx) ?: return null
+                return ScrollChapterContent(index, chapter.title, plainContent = fallback)
+            }
+
+            val transformed = applyTextTransforms(structured)
+            ScrollChapterContent(
+                chapterIndex = index,
+                title = chapter.title,
+                structuredContent = transformed,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.warn("Chapter", "fetchAndPrepareScrollChapter($index) failed: ${e.message}", e)
+            val fallback = fetchAndPrepareChapter(index, epubContainingBlockWidthPx) ?: return null
+            ScrollChapterContent(index, chapter.title, plainContent = fallback)
+        }
+    }
+
+    /**
+     * 本地 TXT 段落首行缩进归一化。
+     *
+     * 背景：滚动 / 翻页统一走 [com.morealm.app.domain.render.layout.ScrollLayoutEngine]，
+     * 引擎默认 `paragraphIndent=""`，首行缩进靠**文本里预埋的段首全角空格**渲染。
+     * 网络书由 [com.morealm.app.domain.webbook.ContentProcessor] 预埋；本地 TXT 走
+     * [com.morealm.app.domain.parser.LocalBookParser.readChapter] 不带缩进 → 两种模式
+     * 都顶格。此处补齐：
+     *
+     *  1. 逐段（按 `\n`，与引擎 `split('\n')` 同口径）trim 掉行首脏缩进（全角空格 / NBSP /
+     *     Tab / 普通空格 —— 覆盖整个 Unicode 空白类），抹平源文件五花八门的缩进；
+     *  2. 非空段统一加 [firstLineIndentChars] 个全角空格（用户「首行缩进」设置，0=顶格）。
+     *
+     * 即源文件本来用 4 空格 / Tab / 全角空格缩进也归一成统一缩进，绝不双重缩进。
+     *
+     * **空行不归此处管**：连续多空行折叠早已由上游
+     * [com.morealm.app.domain.parser.LocalBookParser] 读章时完成（渲染层
+     * [com.morealm.app.domain.render.ChapterProvider] 还有一道兜底），这里原样透传空行
+     * 即可。2026-08-05 曾在此重加过一道折叠 —— 纯重复且更弱（不吃行内空白），已撤销。
+     * 标题行即便被加上缩进，引擎 `normalizeTitleForCompare` 比对前会剥掉全角空格，
+     * 重复标题去重 / 自画标题块不受影响。
+     *
+     * 用户改「首行缩进」设置后，缩进字符数变化 → 正文 cp 坐标随之改变，必须**重新取章
+     * 重排**才生效（ReaderViewModel 监听 firstLineIndent 触发，同简繁 reload 模式）。
+     *
+     * 仅对 [com.morealm.app.domain.entity.BookFormat.TXT] 调用 —— EPUB / MOBI 等是
+     * HTML / 结构化内容，缩进靠自带 CSS `text-indent`（引擎 config fallback），不能逐行加
+     * 空格，否则破坏标签结构。
+     */
+    private fun normalizeTxtParagraphIndent(content: String): String {
+        val indent = "　".repeat(firstLineIndentChars().coerceIn(0, 4))
+        return content.split('\n').joinToString("\n") { line ->
+            val trimmed = line.trim { it.isWhitespace() || Character.isSpaceChar(it) }
+            if (trimmed.isEmpty()) "" else indent + trimmed
         }
     }
 
@@ -1484,7 +1928,7 @@ class ReaderChapterController(
         // 同步 visiblePageState.chapterIndex —— 防 saveProgress 用 stale chapterIndex
         // 写错章（V2 page-level 4 方验证发现的第 4 个独立真值）。
         // 参考 commitChapterShiftNext line 311-316 同款同步模式。
-        if (::visiblePageState.isInitialized) {
+        run {
             val cur = visiblePageState.value
             if (cur.chapterIndex != index) {
                 val title = _chapters.value.getOrNull(index)?.title.orEmpty()
@@ -1546,9 +1990,7 @@ class ReaderChapterController(
             initialChapterPosition = 0,
             restoreToken = newToken,
         )
-        if (::scrollProgressState.isInitialized) {
-            scrollProgressState.value = clamped
-        }
+        scrollProgressState.value = clamped
         com.morealm.app.core.log.AppLog.info(
             "ProgressSeek",
             "seekProgressInPlace SAME-CH idx=$index progress=$clamped token=$oldToken→$newToken",

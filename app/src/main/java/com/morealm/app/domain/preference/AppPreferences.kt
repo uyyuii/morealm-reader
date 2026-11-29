@@ -44,6 +44,8 @@ class AppPreferences @Inject constructor(
          */
         val READING_DIRECTION = stringPreferencesKey("reading_direction")
         val FULLSCREEN_TAP = booleanPreferencesKey("fullscreen_tap")
+        /** 书架顶部被隐藏的预置智能分组 tab key（reading/wanted/finished）。 */
+        val SHELF_HIDDEN_SMART_TABS = stringSetPreferencesKey("shelf_hidden_smart_tabs")
         val TTS_ENGINE = stringPreferencesKey("tts_engine")
         /**
          * 当 [TTS_ENGINE] = "system" 时绑定的具体 Android TTS 引擎包名（如
@@ -62,7 +64,7 @@ class AppPreferences @Inject constructor(
         /**
          * 是否在 TTS 播放期间持有 PARTIAL_WAKE_LOCK，强制让 CPU 不进 doze。
          *
-         * 默认 **false**——和 Legado 默认对齐。Android 的 audio playback 本身在持有
+         * 默认 **false**——和参照实现默认对齐。Android 的 audio playback 本身在持有
          * 音频焦点时已经能避免 CPU 进 deep sleep；额外抢 wakelock 在大多数设备上
          * 是浪费电（夜读 8h 估计高 15-25%）。
          *
@@ -72,12 +74,12 @@ class AppPreferences @Inject constructor(
         val TTS_KEEP_CPU_AWAKE = booleanPreferencesKey("tts_keep_cpu_awake")
         /**
          * 蓝牙耳机/有线耳机/Android Auto 上的「上一首/下一首」按键映射目标 ——
-         * 默认 false：按一下走 **段级**（PrevParagraph/NextParagraph），符合 Legado 默认。
+         * 默认 false：按一下走 **段级**（PrevParagraph/NextParagraph），符合参照实现默认。
          *
          * 改为 true 时改成 **章级**：按一下直接切上/下章。适合用户场景：
          *  - 开车时单手控（章级跳转目的明确，段级误触多）
          *  - 长章节（一段段跳太慢）
-         *  - 习惯 Legado 「按章」模式的老用户
+         *  - 习惯参照实现「按章」模式的老用户
          *
          * 锁屏通知按钮永远是章级，不受此偏好影响（按钮位置固定 + 标签写死「上一章/下一章」）。
          */
@@ -97,6 +99,11 @@ class AppPreferences @Inject constructor(
         val WEBDAV_USER = stringPreferencesKey("webdav_user")
         val WEBDAV_PASS = stringPreferencesKey("webdav_pass")
         val SHELF_VIEW_MODE = stringPreferencesKey("shelf_view_mode")
+        /**
+         * 最近一次成功导入位置：优先保存普通文档的父 document URI，文件夹导入保存 tree URI。
+         * 老版本可能仍存文件 URI，ShelfViewModel 下次成功选择时会自然纠正。
+         */
+        val LAST_IMPORT_LOCATION_URI = stringPreferencesKey("last_import_location_uri")
         /**
          * 书源管理页的列表分组方式。取值见 ui 层的 SourceGroupMode enum 序列化字符串：
          *  - "none"       : 不分组，直接平铺（兼容旧行为，默认）
@@ -155,6 +162,9 @@ class AppPreferences @Inject constructor(
         val HEADSET_BUTTON_PAGE = booleanPreferencesKey("headset_button_page")
         val VOLUME_KEY_LONG_PRESS = stringPreferencesKey("volume_key_long_press") // off|page|chapter
         val RESUME_LAST_READ = booleanPreferencesKey("resume_last_read")
+        val RULE_COLOR_ENABLED = booleanPreferencesKey("rule_color_enabled")
+        val RULE_COLOR_PALETTE = stringPreferencesKey("rule_color_palette")
+        val PRESET_SYNCED_VERSION = intPreferencesKey("preset_synced_version")
         val SHELF_SORT_MODE = stringPreferencesKey("shelf_sort_mode") // title|recent|addTime|format
         val LONG_PRESS_UNDERLINE = booleanPreferencesKey("long_press_underline")
         /** 节日彩蛋去重：今天的彩蛋已弹过则跳过。值 = LocalDate.toString()（"2026-04-19"）。 */
@@ -177,6 +187,7 @@ class AppPreferences @Inject constructor(
         val MARGIN_BOTTOM = intPreferencesKey("margin_bottom")
         val CUSTOM_CSS = stringPreferencesKey("custom_css")
         val CUSTOM_BG_IMAGE = stringPreferencesKey("custom_bg_image")
+        /** 旧版独立阅读背景：仅升级兼容读取，用户选择 ThemeEntity 配色组后清空。 */
         val READER_BG_IMAGE_DAY = stringPreferencesKey("reader_bg_image_day")
         val READER_BG_IMAGE_NIGHT = stringPreferencesKey("reader_bg_image_night")
         // ── 全局背景图（书架/发现/听书/我的 四 Tab 共用；阅读器自成一套不受此影响）──
@@ -199,6 +210,19 @@ class AppPreferences @Inject constructor(
         val TAP_ACTION_TOP_RIGHT = stringPreferencesKey("tap_action_top_right")
         val TAP_ACTION_BOTTOM_LEFT = stringPreferencesKey("tap_action_bottom_left")
         val TAP_ACTION_BOTTOM_RIGHT = stringPreferencesKey("tap_action_bottom_right")
+        /**
+         * 阅读器点击九宫格动作全配置：9 个动作 token 行主序（TL,TC,TR,ML,MC,MR,BL,BC,BR）
+         * 逗号连接。空/缺省 = 由上面四角 key + 硬编码 TC=prev/BC=next/MC=menu 合成现状矩阵
+         * （老用户零行为变化）。token 见 [com.morealm.app.ui.reader.ReaderTapZones.ACTIONS]。
+         */
+        val READER_TAP_GRID = stringPreferencesKey("reader_tap_grid")
+        /** EPUB 无图模式：隐藏全部插图与背景图（引擎级重排版，不留空洞）。默认 false。 */
+        val EPUB_HIDE_IMAGES = booleanPreferencesKey("epub_hide_images")
+        /**
+         * EPUB 排版来源：false = 跟随书籍（现状，authored 缩进/行距/段距优先）；
+         * true = 用户定义（用户首行缩进/行距/段距取代书内声明）。默认 false。
+         */
+        val EPUB_TYPOGRAPHY_OVERRIDE = booleanPreferencesKey("epub_typography_override")
         // Header/footer content: time/battery/chapter/progress/page/none
         val HEADER_LEFT = stringPreferencesKey("header_left")
         val HEADER_CENTER = stringPreferencesKey("header_center")
@@ -285,7 +309,7 @@ class AppPreferences @Inject constructor(
         //  3. 单源超时调长，让弱网用户能拿到结果而不是一律「超时」。
         //
         // 默认值选择：
-        //  - parallelism = 16 (旧默认 8 的两倍) — 与 legado-MD3 报告对齐；
+        //  - parallelism = 16 (旧默认 8 的两倍) — 与参照实现-MD3 报告对齐；
         //    OkHttp 全局 dispatcher.maxRequests=64、per-host=5，16 并发不会撞上限。
         //  - timeoutSec = 30 — 维持旧行为，不主动让搜索体感变慢。
         //
@@ -350,10 +374,10 @@ class AppPreferences @Inject constructor(
         .map { it[Keys.ACTIVE_THEME_ID] ?: "morealm_default" }
 
     val readerFontSize: Flow<Float> = context.dataStore.data
-        .map { it[Keys.READER_FONT_SIZE] ?: 17f }
+        .map { it[Keys.READER_FONT_SIZE] ?: 18f }
 
     val readerLineHeight: Flow<Float> = context.dataStore.data
-        .map { it[Keys.READER_LINE_HEIGHT] ?: 2.0f }
+        .map { it[Keys.READER_LINE_HEIGHT] ?: 1.4f }
 
     val readerMargin: Flow<Int> = context.dataStore.data
         .map { it[Keys.READER_MARGIN] ?: 24 }
@@ -376,8 +400,10 @@ class AppPreferences @Inject constructor(
     val sourceFilterMaxWords: Flow<Int> = context.dataStore.data
         .map { it[Keys.SOURCE_FILTER_MAX_WORDS] ?: 0 }  // 0 = no max limit
 
+    // 默认翻页方式 = 左右覆盖（swipe_lr 走分页 Host + pageAnim=cover 联动）。仅影响新用户；
+    // 老用户 DataStore 已写过此键，升级后保持原选择不变。
     val pageTurnMode: Flow<String> = context.dataStore.data
-        .map { it[Keys.PAGE_TURN_MODE] ?: "scroll" }
+        .map { it[Keys.PAGE_TURN_MODE] ?: "swipe_lr" }
 
     /** 阅读方向：horizontal（默认）/ vertical_rl。详见 [Keys.READING_DIRECTION]。 */
     val readingDirection: Flow<String> = context.dataStore.data
@@ -385,6 +411,10 @@ class AppPreferences @Inject constructor(
 
     val fullscreenTap: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.FULLSCREEN_TAP] ?: false }
+
+    /** 见 [Keys.SHELF_HIDDEN_SMART_TABS]。 */
+    val shelfHiddenSmartTabs: Flow<Set<String>> = context.dataStore.data
+        .map { it[Keys.SHELF_HIDDEN_SMART_TABS] ?: emptySet() }
 
     val ttsEngine: Flow<String> = context.dataStore.data
         .map { it[Keys.TTS_ENGINE] ?: "system" }
@@ -410,6 +440,9 @@ class AppPreferences @Inject constructor(
 
     val shelfViewMode: Flow<String> = context.dataStore.data
         .map { it[Keys.SHELF_VIEW_MODE] ?: "grid" }
+
+    val lastImportLocationUri: Flow<String> = context.dataStore.data
+        .map { it[Keys.LAST_IMPORT_LOCATION_URI] ?: "" }
 
     /**
      * 书源管理页的分组模式 Flow。默认 "none"（不分组）—— 旧用户升级到这版本后
@@ -478,8 +511,9 @@ class AppPreferences @Inject constructor(
     val disclaimerAccepted: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.DISCLAIMER_ACCEPTED] ?: false }
 
+    // 默认翻页动画 = 覆盖（与 pageTurnMode 默认 swipe_lr 联动）。仅影响新用户。
     val pageAnim: Flow<String> = context.dataStore.data
-        .map { it[Keys.PAGE_ANIM] ?: "vertical" }
+        .map { it[Keys.PAGE_ANIM] ?: "cover" }
 
     val tapLeftAction: Flow<String> = context.dataStore.data
         .map { it[Keys.TAP_LEFT_ACTION] ?: "prev" }
@@ -488,7 +522,7 @@ class AppPreferences @Inject constructor(
         .map { it[Keys.VOLUME_KEY_PAGE] ?: true }
 
     /**
-     * 音量键方向反转。默认 false：音量下=下一页、音量上=上一页（与系统/Legado 一致）。
+     * 音量键方向反转。默认 false：音量下=下一页、音量上=上一页（与系统/参照实现一致）。
      * 部分用户偏好"音量上=下一页"，开启该项即翻转。仅影响音量键，不影响 MEDIA_*。
      */
     val volumeKeyReverse: Flow<Boolean> = context.dataStore.data
@@ -518,9 +552,21 @@ class AppPreferences @Inject constructor(
     val resumeLastRead: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.RESUME_LAST_READ] ?: false }
 
-    /** 书架排序模式持久化。默认 "title"（自然排序），与 ShelfViewModel.sortBooks 的 else 分支对齐。 */
+    /** 「文字上色」总开关。默认关——引擎未接入前避免「开了没反应」；引擎完成后再评估默认值。 */
+    val ruleColorEnabled: Flow<Boolean> = context.dataStore.data
+        .map { it[Keys.RULE_COLOR_ENABLED] ?: false }
+
+    /** 「文字上色」调色板用户覆盖（编码串，见 RuleColorPalette.encode/decodeOverrides）；空 = 全用默认色。 */
+    val ruleColorPalette: Flow<String> = context.dataStore.data
+        .map { it[Keys.RULE_COLOR_PALETTE] ?: "" }
+
+    /** 内置 preset 已同步到的 [com.morealm.app.domain.entity.ReaderStyle.PRESET_VERSION]；默认 0（老用户/全新安装首启均触发刷新）。 */
+    val presetSyncedVersion: Flow<Int> = context.dataStore.data
+        .map { it[Keys.PRESET_SYNCED_VERSION] ?: 0 }
+
+    /** 书架排序模式持久化。新用户默认最近阅读，优先呈现刚访问过的书。 */
     val shelfSortMode: Flow<String> = context.dataStore.data
-        .map { it[Keys.SHELF_SORT_MODE] ?: "title" }
+        .map { it[Keys.SHELF_SORT_MODE] ?: "recent" }
 
     val longPressUnderline: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.LONG_PRESS_UNDERLINE] ?: true }
@@ -629,6 +675,43 @@ class AppPreferences @Inject constructor(
     val tapActionBottomRight: Flow<String> = context.dataStore.data.map { it[Keys.TAP_ACTION_BOTTOM_RIGHT] ?: "next" }
     suspend fun setTapAction(key: Preferences.Key<String>, action: String) = update(key, action)
 
+    /** 九宫格点击分区（见 [Keys.READER_TAP_GRID]）；"" = 未配置，回退四角合成。 */
+    val readerTapGrid: Flow<String> = context.dataStore.data.map { it[Keys.READER_TAP_GRID] ?: "" }
+    suspend fun setReaderTapGrid(value: String) = update(Keys.READER_TAP_GRID, value)
+    suspend fun clearReaderTapGrid() {
+        context.dataStore.edit { it.remove(Keys.READER_TAP_GRID) }
+    }
+
+    // ── EPUB 图片与排版来源 ──
+    val epubHideImages: Flow<Boolean> = context.dataStore.data.map { it[Keys.EPUB_HIDE_IMAGES] ?: false }
+    suspend fun setEpubHideImages(enabled: Boolean) = update(Keys.EPUB_HIDE_IMAGES, enabled)
+
+    val epubTypographyOverride: Flow<Boolean> =
+        context.dataStore.data.map { it[Keys.EPUB_TYPOGRAPHY_OVERRIDE] ?: false }
+    suspend fun setEpubTypographyOverride(enabled: Boolean) =
+        update(Keys.EPUB_TYPOGRAPHY_OVERRIDE, enabled)
+
+    /**
+     * 每书「屏蔽此图」集合（存排版引擎所见 src —— 解包后的 file:// 缓存路径，同书稳定）。
+     * 动态 key：`epub_blocked_images_{bookId}`；删除书籍不清理（体量 KB 级，重导入还能复用）。
+     */
+    private fun epubBlockedImagesKey(bookId: String) =
+        stringSetPreferencesKey("epub_blocked_images_$bookId")
+
+    fun epubBlockedImages(bookId: String): Flow<Set<String>> =
+        context.dataStore.data.map { it[epubBlockedImagesKey(bookId)] ?: emptySet() }
+
+    suspend fun addEpubBlockedImage(bookId: String, src: String) {
+        context.dataStore.edit { prefs ->
+            val key = epubBlockedImagesKey(bookId)
+            prefs[key] = (prefs[key] ?: emptySet()) + src
+        }
+    }
+
+    suspend fun clearEpubBlockedImages(bookId: String) {
+        context.dataStore.edit { it.remove(epubBlockedImagesKey(bookId)) }
+    }
+
     // Header/footer slots
     val headerLeft: Flow<String> = context.dataStore.data.map { it[Keys.HEADER_LEFT] ?: "chapter" }
     val headerCenter: Flow<String> = context.dataStore.data.map { it[Keys.HEADER_CENTER] ?: "none" }
@@ -717,6 +800,13 @@ class AppPreferences @Inject constructor(
     suspend fun setPageTurnMode(mode: String) = update(Keys.PAGE_TURN_MODE, mode)
     suspend fun setReadingDirection(value: String) = update(Keys.READING_DIRECTION, value)
     suspend fun setFullscreenTap(enabled: Boolean) = update(Keys.FULLSCREEN_TAP, enabled)
+
+    suspend fun setShelfSmartTabHidden(key: String, hidden: Boolean) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SHELF_HIDDEN_SMART_TABS] ?: emptySet()
+            prefs[Keys.SHELF_HIDDEN_SMART_TABS] = if (hidden) current + key else current - key
+        }
+    }
     suspend fun setTtsEngine(engine: String) = update(Keys.TTS_ENGINE, engine)
 
     /** 设置系统 TTS 引擎包；传空字符串恢复"跟系统默认"。 */
@@ -729,6 +819,7 @@ class AppPreferences @Inject constructor(
 
     suspend fun setTtsAutoFollowPage(enabled: Boolean) = update(Keys.TTS_AUTO_FOLLOW_PAGE, enabled)
     suspend fun setShelfViewMode(mode: String) = update(Keys.SHELF_VIEW_MODE, mode)
+    suspend fun setLastImportLocationUri(uri: String) = update(Keys.LAST_IMPORT_LOCATION_URI, uri)
     /** 写入新的书源分组模式；调用方负责传入 [Keys.SOURCE_GROUP_MODE] 注释里列出的字符串。 */
     suspend fun setSourceGroupMode(mode: String) = update(Keys.SOURCE_GROUP_MODE, mode)
 
@@ -776,7 +867,7 @@ class AppPreferences @Inject constructor(
      * 因为 [android.content.ContentResolver.takePersistableUriPermission] 只能在系统授权
      * 当下的进程上下文里成功调用。
      *
-     * Legado FontSelectDialog 没做这步，重启 App 后偶发文件夹失效；这里补上。
+     * 参照实现 FontSelectDialog 没做这步，重启 App 后偶发文件夹失效；这里补上。
      * 旧 URI 替换时会主动 release 防止权限表无限膨胀。
      */
     /**
@@ -784,7 +875,7 @@ class AppPreferences @Inject constructor(
      * 因为 [android.content.ContentResolver.takePersistableUriPermission] 只能在系统授权
      * 当下的进程上下文里成功调用。
      *
-     * Legado FontSelectDialog 没做这步，重启 App 后偶发文件夹失效；这里补上。
+     * 参照实现 FontSelectDialog 没做这步，重启 App 后偶发文件夹失效；这里补上。
      * 旧 URI 替换时会主动 release 防止权限表无限膨胀。
      */
     suspend fun setFontFolderUri(uri: String) {
@@ -862,6 +953,9 @@ class AppPreferences @Inject constructor(
         }
     }
     suspend fun setResumeLastRead(enabled: Boolean) = update(Keys.RESUME_LAST_READ, enabled)
+    suspend fun setRuleColorEnabled(enabled: Boolean) = update(Keys.RULE_COLOR_ENABLED, enabled)
+    suspend fun setRuleColorPalette(encoded: String) = update(Keys.RULE_COLOR_PALETTE, encoded)
+    suspend fun setPresetSyncedVersion(v: Int) = update(Keys.PRESET_SYNCED_VERSION, v)
     suspend fun setShelfSortMode(mode: String) = update(Keys.SHELF_SORT_MODE, mode)
     suspend fun setLongPressUnderline(enabled: Boolean) = update(Keys.LONG_PRESS_UNDERLINE, enabled)
     suspend fun setScreenTimeout(seconds: Int) = update(Keys.SCREEN_TIMEOUT, seconds)

@@ -17,6 +17,10 @@ local.properties
 .worktrees/
 /temp/
 /openspec/
+.trellis/
+.cursor/
+AGENTS.md
+.pre-commit-config.yaml
 
 # docs 只保留 user-guide.md / app-icon.png / release-setup.md
 /docs/*
@@ -33,4 +37,32 @@ local.properties
 .junie/
 .golutra/
 skills-lock.json
-.pre-commit-config.yaml
+
+# 日志 / 环境变量（项目级与子模块通用）
+*.log
+*.env
+.env.*
+
+# 证书 / 私钥扩展名（防御性，意外 add 兜底）
+*.pem
+*.p12
+*.cer
+*.crt
+*.key
+
+# 本地构建专用实现，不随仓库分发
+/app/src/main/java/com/morealm/app/domain/security/SignatureGuardImpl.kt
+
+# 编辑器 / 系统临时文件（跨平台协作防 add）
+*.bak
+*.swp
+*~
+Thumbs.db
+desktop.ini
+
+# 冗余源代码备份（vim / IDE 重构遗留）
+old_vm_*.txt
+/CLAUDE.md
+/AGENTS.md
+/.quench/
+/.smrmanager/

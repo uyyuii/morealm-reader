@@ -1,6 +1,10 @@
 package com.morealm.app.domain.render.layout
 
+import com.morealm.epub.render.*
+
 import android.text.TextPaint
+import com.morealm.app.domain.render.PaintLayoutMeasurer
+import com.morealm.epub.render.ScrollImageDimensionsResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -47,8 +51,8 @@ class ScrollLayoutEngineTest {
         paddingRight = paddingRight,
         paddingTop = paddingTop,
         paddingBottom = paddingBottom,
-        titlePaint = titlePaint,
-        contentPaint = contentPaint,
+        titleMeasurer = PaintLayoutMeasurer(titlePaint),
+        contentMeasurer = PaintLayoutMeasurer(contentPaint),
         lineSpacingExtra = lineSpacingExtra,
         paragraphSpacing = paragraphSpacing,
     )
@@ -490,7 +494,7 @@ class ScrollLayoutEngineTest {
         val eng = ScrollLayoutEngine(
             viewWidth = 1080, viewHeight = 2200,
             paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-            titlePaint = titlePaint, contentPaint = contentPaint,
+            titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             useZhLayout = false,
         )
         val layout = eng.layoutChapter(0, "T", "ABCDE", omitChapterTitleBlock = true)
@@ -527,7 +531,7 @@ class ScrollLayoutEngineTest {
         val engGreedy = ScrollLayoutEngine(
             viewWidth = 1080, viewHeight = 2200,
             paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-            titlePaint = titlePaint, contentPaint = contentPaint,
+            titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             useZhLayout = false,
         )
         val lZh = engZh.layoutChapter(0, "T", content, omitChapterTitleBlock = true)
@@ -610,7 +614,7 @@ class ScrollLayoutEngineTest {
         val eng = ScrollLayoutEngine(
             viewWidth = 1080, viewHeight = 2200,
             paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-            titlePaint = titlePaint, contentPaint = contentPaint,
+            titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             titleMode = 2,  // 无标题模式
         )
         val layout = eng.layoutChapter(0, "第一章 山边小村", "正文")
@@ -659,19 +663,20 @@ class ScrollLayoutEngineTest {
     }
 
     @Test
-    fun `图片段 自定义 resolver 返非空 dims 走真实缩放`() {
-        // intrinsic 200×100 → 等比缩 visibleWidth=1000 → h = 1000×100/200 = 500
+    fun `图片段 无宽度声明时按固有尺寸缩放且不上采样`() {
+        // intrinsic 200×100 按 16px 设计字号映射到当前 48px 字号：600×300。
+        // 无 width 声明时保持该固有 CSS 尺寸，不再强制放大到 visibleWidth=1000。
         val resolver = ScrollImageDimensionsResolver { _, _ -> 200 to 100 }
         val eng = ScrollLayoutEngine(
             viewWidth = 1080, viewHeight = 2200,
             paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-            titlePaint = titlePaint, contentPaint = contentPaint,
+            titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             imageDimensionsResolver = resolver,
         )
         val content = """<img src="x"/>"""
         val layout = eng.layoutChapter(0, "T", content, omitChapterTitleBlock = true)
         val img = layout.pages[0].lines[0]
-        assertEquals(500f, img.height, 0.01f)
+        assertEquals(300f, img.height, 0.01f)
     }
 
     @Test
@@ -682,7 +687,7 @@ class ScrollLayoutEngineTest {
         val eng = ScrollLayoutEngine(
             viewWidth = 1080, viewHeight = 2200,
             paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-            titlePaint = titlePaint, contentPaint = contentPaint,
+            titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             imageDimensionsResolver = resolver,
         )
         val content = """<img src="huge"/>"""
@@ -809,7 +814,7 @@ class ScrollLayoutEngineTest {
         val eng = ScrollLayoutEngine(
             viewWidth = 81, viewHeight = 2200,  // visibleWidth = 81 - 40 - 40 = 1
             paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-            titlePaint = titlePaint, contentPaint = contentPaint,
+            titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             useZhLayout = false,  // 走简单贪心 fallback 更可控
         )
         val layout = eng.layoutChapter(0, "T", "ABC", omitChapterTitleBlock = true)
@@ -987,53 +992,53 @@ class ScrollLayoutEngineTest {
             "paddingLeft" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 80, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             ),
             "paddingTop" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 120, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
             ),
             "lineSpacingExtra" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 lineSpacingExtra = 2.0f,
             ),
             "paragraphSpacing" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 paragraphSpacing = 20,
             ),
             "useZhLayout" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 useZhLayout = false,
             ),
             "textFullJustify" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 textFullJustify = false,
             ),
             "titleMode" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 titleMode = 1,
             ),
             "titleAlign" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 titleAlign = 2,
             ),
             "paragraphIndent" to ScrollLayoutEngine(
                 viewWidth = 1080, viewHeight = 2200,
                 paddingLeft = 40, paddingRight = 40, paddingTop = 60, paddingBottom = 60,
-                titlePaint = titlePaint, contentPaint = contentPaint,
+                titleMeasurer = PaintLayoutMeasurer(titlePaint), contentMeasurer = PaintLayoutMeasurer(contentPaint),
                 paragraphIndent = "\t",
             ),
         )
