@@ -132,13 +132,14 @@ jobs:
       - name: 主线程阻塞检查
         run: |
           ERRORS=0
+          BASE=.github/ci-architecture-baseline.txt
           # Thread.sleep in non-log code
-          if grep -rn 'Thread\.sleep' app/src/main/java/com/morealm/app/ --include="*.kt" | grep -v 'core/log/'; then
+          if grep -rn 'Thread\.sleep' app/src/main/java/com/morealm/app/ --include="*.kt" | grep -v 'core/log/' | grep -vFf "$BASE"; then
             echo "::error::Thread.sleep 应替换为 kotlinx.coroutines.delay()"
             ERRORS=$((ERRORS+1))
           fi
-          # runBlocking without Dispatchers
-          if grep -rn 'runBlocking\s*{' app/src/main/java/com/morealm/app/ --include="*.kt"; then
+          # runBlocking without Dispatchers（过滤 upstream 既有基线）
+          if grep -rn 'runBlocking\s*{' app/src/main/java/com/morealm/app/ --include="*.kt" | grep -vFf "$BASE"; then
             echo "::error::runBlocking 缺少 Dispatchers.IO"
             ERRORS=$((ERRORS+1))
           fi

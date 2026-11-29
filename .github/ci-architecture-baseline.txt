@@ -1,7 +1,10 @@
-# CI 架构检查基线：这些文件在 upstream v2.1 源码中已存在跨层 import，
-# fork 移植时未新增违规。逐条清理需重构 presentation 层接口，单独排期。
+# CI 静态检查基线：这些文件在 upstream v2.1 源码中已存在跨层 import / runBlocking 等，
+# fork 移植时未新增违规。逐条清理需重构，单独排期。
 # CI 会过滤本清单中的文件，只对**新增**违规报错。
 app/src/main/java/com/morealm/app/domain/render/pageanim/PageLevelCore.kt
+app/src/main/java/com/morealm/app/domain/webbook/ContentProcessor.kt
+app/src/main/java/com/morealm/app/service/TtsService.kt
+app/src/main/java/com/morealm/app/service/TtsEngineHost.kt
 app/src/main/java/com/morealm/app/domain/render/pageanim/WindowLoadCoordinator.kt
 app/src/main/java/com/morealm/app/presentation/profile/RemoteBookViewModel.kt
 app/src/main/java/com/morealm/app/presentation/reader/ReadBookHolder.kt
